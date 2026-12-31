@@ -11,7 +11,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.ha2yo.paint.Paint;
-import org.ha2yo.paint.manager.InventorySnapshot;
+import org.ha2yo.paint.service.InventoryVault;
 import org.ha2yo.paint.model.PlayerCanvas;
 import org.ha2yo.paint.model.session.ExhibitRemovalSession;
 import org.ha2yo.paint.model.session.LookedExhibit;
@@ -24,6 +24,7 @@ import java.util.UUID;
 
 public final class ExhibitRemovalModeService {
     private static final long START_INPUT_GRACE_MILLIS = 300L;
+    private static final long SUCCESS_MESSAGE_MILLIS = 2_000L;
 
     private final Paint plugin;
     private final PlayerModeStore<ExhibitRemovalSession> sessions = new PlayerModeStore<>();
@@ -37,8 +38,7 @@ public final class ExhibitRemovalModeService {
     private final long overrideMillis;
     private final String previewAction;
     private final StartHooks startHooks;
-    private final InventoryCleaner inventoryCleaner;
-    private final InventoryRestorer inventoryRestorer;
+    private final InventoryVault vault;
     private final LookedExhibitResolver exhibitResolver;
     private final LookedCanvasResolver canvasResolver;
     private final ExhibitPermission exhibitPermission;
@@ -57,8 +57,7 @@ public final class ExhibitRemovalModeService {
             long overrideMillis,
             String previewAction,
             StartHooks startHooks,
-            InventoryCleaner inventoryCleaner,
-            InventoryRestorer inventoryRestorer,
+            InventoryVault vault,
             LookedExhibitResolver exhibitResolver,
             LookedCanvasResolver canvasResolver,
             ExhibitPermission exhibitPermission,
@@ -76,8 +75,7 @@ public final class ExhibitRemovalModeService {
         this.overrideMillis = overrideMillis;
         this.previewAction = previewAction;
         this.startHooks = startHooks;
-        this.inventoryCleaner = inventoryCleaner;
-        this.inventoryRestorer = inventoryRestorer;
+        this.vault = vault;
         this.exhibitResolver = exhibitResolver;
         this.canvasResolver = canvasResolver;
         this.exhibitPermission = exhibitPermission;
@@ -92,10 +90,6 @@ public final class ExhibitRemovalModeService {
         return sessions.contains(playerId);
     }
 
-    public void putInventory(UUID playerId, InventorySnapshot snapshot) {
-        sessions.putInventory(playerId, snapshot);
-    }
-
     public void start(Player player) {
         UUID playerId = player.getUniqueId();
         startHooks.beforeStart(player);
@@ -107,12 +101,14 @@ public final class ExhibitRemovalModeService {
     }
 
     public void giveTool(Player player) {
-        sessions.captureInventoryIfAbsent(player);
-        inventoryCleaner.clear(player);
+        vault.take(player, InventoryVault.Layer.EXHIBIT_REMOVAL);
         ensureTool(player);
     }
 
     public void ensureTool(Player player) {
+        if (!vault.holds(player.getUniqueId(), InventoryVault.Layer.EXHIBIT_REMOVAL)) {
+            return;
+        }
         player.getInventory().setItem(toolSlot, tool());
         player.getInventory().setHeldItemSlot(toolSlot);
         player.updateInventory();
@@ -163,6 +159,7 @@ public final class ExhibitRemovalModeService {
             return true;
         }
         lastClicks.put(playerId, now);
+        actionBarOverrides.remove(playerId);
         ensureTool(player);
 
         LookedExhibit looked = exhibitResolver.look(player);
@@ -258,8 +255,7 @@ public final class ExhibitRemovalModeService {
     }
 
     public void restoreInventory(Player player) {
-        InventorySnapshot snapshot = sessions.removeInventory(player.getUniqueId());
-        inventoryRestorer.restore(player, snapshot);
+        vault.giveBack(player, InventoryVault.Layer.EXHIBIT_REMOVAL);
     }
 
     public void clearAll() {
@@ -269,15 +265,11 @@ public final class ExhibitRemovalModeService {
         actionBarOverrides.clear();
     }
 
-    public void clearInventories() {
-        sessions.clearInventories();
-    }
-
     private boolean handleExhibitConfirmClick(Player player, ExhibitRemovalSession session, LookedExhibit looked, long now) {
         UUID playerId = player.getUniqueId();
         if (!exhibitPermission.canRemove(player, looked)) {
             sessions.put(playerId, session.clearConfirm());
-            showActionBarOverride(player, "다른 사람의 전시품은 삭제할 수 없습니다.", NamedTextColor.RED);
+            showActionBarOverride(player, "다른 사람의 전시품은 삭제할 수 없습니다.", NamedTextColor.RED, overrideMillis);
             return true;
         }
 
@@ -290,7 +282,7 @@ public final class ExhibitRemovalModeService {
         try {
             if (exhibitRemover.remove(looked)) {
                 sessions.put(playerId, session.clearConfirm());
-                player.sendActionBar(Component.text("전시품을 삭제했습니다.", NamedTextColor.GREEN));
+                showActionBarOverride(player, "전시품을 삭제했습니다.", NamedTextColor.GREEN, SUCCESS_MESSAGE_MILLIS);
             } else {
                 sessions.put(playerId, session.clearConfirm());
                 player.sendActionBar(Component.text("삭제할 전시품을 찾지 못했습니다.", NamedTextColor.RED));
@@ -321,7 +313,7 @@ public final class ExhibitRemovalModeService {
             if (sessions.contains(playerId)) {
                 ensureTool(player);
             }
-            player.sendActionBar(Component.text("캔버스를 삭제했습니다.", NamedTextColor.GREEN));
+            showActionBarOverride(player, "캔버스를 삭제했습니다.", NamedTextColor.GREEN, SUCCESS_MESSAGE_MILLIS);
         } else {
             sessions.put(playerId, session.clearConfirm());
             if (sessions.contains(playerId)) {
@@ -332,11 +324,11 @@ public final class ExhibitRemovalModeService {
         return true;
     }
 
-    private void showActionBarOverride(Player player, String text, NamedTextColor color) {
+    private void showActionBarOverride(Player player, String text, NamedTextColor color, long durationMillis) {
         Component component = Component.text(text, color);
         actionBarOverrides.put(
                 player.getUniqueId(),
-                new TimedActionBarMessage(component, System.currentTimeMillis() + overrideMillis)
+                new TimedActionBarMessage(component, System.currentTimeMillis() + durationMillis)
         );
         player.sendActionBar(component);
     }
@@ -366,16 +358,6 @@ public final class ExhibitRemovalModeService {
     @FunctionalInterface
     public interface StartHooks {
         void beforeStart(Player player);
-    }
-
-    @FunctionalInterface
-    public interface InventoryCleaner {
-        void clear(Player player);
-    }
-
-    @FunctionalInterface
-    public interface InventoryRestorer {
-        void restore(Player player, InventorySnapshot snapshot);
     }
 
     @FunctionalInterface

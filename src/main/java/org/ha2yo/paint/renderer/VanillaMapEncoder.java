@@ -7,14 +7,16 @@ import java.awt.Color;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 final class VanillaMapEncoder {
-    private static final Map<Integer, Byte> MATCH_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Integer, Byte> OKLAB_MATCH_CACHE = new ConcurrentHashMap<>();
+    // One int per slot: 24 bits of colour and 8 bits of map index. A slot is replaced on collision,
+    // and 0 is never a valid entry because map indexes start at 4.
+    private static final int CACHE_BITS = 16;
+    private static final int[] MATCH_CACHE = new int[1 << CACHE_BITS];
+    private static final int[] OKLAB_MATCH_CACHE = new int[1 << CACHE_BITS];
     private static final List<PaletteEntry> PALETTE = buildPalette();
+    private static final int[] PALETTE_RGB = paletteRgb();
 
     private VanillaMapEncoder() {
     }
@@ -32,18 +34,50 @@ final class VanillaMapEncoder {
 
     @SuppressWarnings({"deprecation", "removal"})
     static byte match(Color color) {
-        int key = color.getRGB() & 0xFFFFFF;
-        return MATCH_CACHE.computeIfAbsent(key, ignored -> matchGoodFast(color));
+        return match(color.getRGB());
     }
 
-    @SuppressWarnings({"deprecation", "removal"})
-    static Color color(byte index) {
-        return MapPalette.getColor(index);
+    static byte match(int color) {
+        int rgb = color & 0xFFFFFF;
+        int slot = slot(rgb);
+        int entry = MATCH_CACHE[slot];
+        if (entry == 0 || entry >>> 8 != rgb) {
+            entry = rgb << 8 | matchGoodFast(new Color(rgb)) & 0xFF;
+            MATCH_CACHE[slot] = entry;
+        }
+        return (byte) entry;
     }
 
-    static byte oklabMatch(Color color) {
-        int key = color.getRGB() & 0xFFFFFF;
-        return OKLAB_MATCH_CACHE.computeIfAbsent(key, ignored -> matchOklab(color));
+    static byte[] encode(int[] colors) {
+        byte[] indexes = new byte[colors.length];
+        for (int index = 0; index < colors.length; index++) {
+            indexes[index] = match(colors[index]);
+        }
+        return indexes;
+    }
+
+    private static int slot(int rgb) {
+        return rgb * 0x9E3779B1 >>> 32 - CACHE_BITS;
+    }
+
+    private static int[] paletteRgb() {
+        int[] colors = new int[256];
+        for (PaletteEntry entry : PALETTE) {
+            colors[entry.index() & 0xFF] = entry.color().getRGB();
+        }
+        return colors;
+    }
+
+    /** 이 색과 가장 가까운 지도 색. */
+    static int oklabMatch(int color) {
+        int rgb = color & 0xFFFFFF;
+        int slot = slot(rgb);
+        int entry = OKLAB_MATCH_CACHE[slot];
+        if (entry == 0 || entry >>> 8 != rgb) {
+            entry = rgb << 8 | matchOklab(new Color(rgb)) & 0xFF;
+            OKLAB_MATCH_CACHE[slot] = entry;
+        }
+        return PALETTE_RGB[entry & 0xFF];
     }
 
     @SuppressWarnings({"deprecation", "removal"})

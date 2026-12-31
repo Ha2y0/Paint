@@ -12,7 +12,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.ha2yo.paint.Paint;
-import org.ha2yo.paint.manager.InventorySnapshot;
+import org.ha2yo.paint.service.InventoryVault;
 import org.ha2yo.paint.model.session.ArtworkPlacementCandidate;
 import org.ha2yo.paint.model.session.CanvasPlacementSession;
 
@@ -34,13 +34,11 @@ public final class CanvasPlacementModeService {
     private final long armDelayMillis;
     private final String previewAction;
     private final StartHooks startHooks;
-    private final InventoryCleaner inventoryCleaner;
-    private final InventoryRestorer inventoryRestorer;
+    private final InventoryVault vault;
     private final CandidateResolver candidateResolver;
     private final PreviewSpawner previewSpawner;
     private final Consumer<CanvasPlacementSession> previewRemover;
     private final PlacementHandler placementHandler;
-    private final BiConsumer<UUID, InventorySnapshot> placedInventoryHandler;
     private final Consumer<Player> toolGiver;
 
     public CanvasPlacementModeService(
@@ -52,13 +50,11 @@ public final class CanvasPlacementModeService {
             long armDelayMillis,
             String previewAction,
             StartHooks startHooks,
-            InventoryCleaner inventoryCleaner,
-            InventoryRestorer inventoryRestorer,
+            InventoryVault vault,
             CandidateResolver candidateResolver,
             PreviewSpawner previewSpawner,
             Consumer<CanvasPlacementSession> previewRemover,
             PlacementHandler placementHandler,
-            BiConsumer<UUID, InventorySnapshot> placedInventoryHandler,
             Consumer<Player> toolGiver
     ) {
         this.plugin = plugin;
@@ -69,13 +65,11 @@ public final class CanvasPlacementModeService {
         this.armDelayMillis = armDelayMillis;
         this.previewAction = previewAction;
         this.startHooks = startHooks;
-        this.inventoryCleaner = inventoryCleaner;
-        this.inventoryRestorer = inventoryRestorer;
+        this.vault = vault;
         this.candidateResolver = candidateResolver;
         this.previewSpawner = previewSpawner;
         this.previewRemover = previewRemover;
         this.placementHandler = placementHandler;
-        this.placedInventoryHandler = placedInventoryHandler;
         this.toolGiver = toolGiver;
     }
 
@@ -104,12 +98,14 @@ public final class CanvasPlacementModeService {
     }
 
     public void giveTool(Player player) {
-        sessions.captureInventoryIfAbsent(player);
-        inventoryCleaner.clear(player);
+        vault.take(player, InventoryVault.Layer.CANVAS_PLACEMENT);
         ensureTool(player);
     }
 
     public void ensureTool(Player player) {
+        if (!vault.holds(player.getUniqueId(), InventoryVault.Layer.CANVAS_PLACEMENT)) {
+            return;
+        }
         player.getInventory().setItem(toolSlot, tool());
         player.getInventory().setHeldItemSlot(toolSlot);
         player.updateInventory();
@@ -183,14 +179,10 @@ public final class CanvasPlacementModeService {
             return true;
         }
 
-        InventorySnapshot snapshot = sessions.removeInventory(playerId);
-        if (snapshot != null) {
-            placedInventoryHandler.accept(playerId, snapshot);
-        }
-
         placementHandler.place(player, candidate, session.width(), session.height());
         CanvasPlacementSession finished = sessions.remove(playerId);
         previewRemover.accept(finished);
+        restoreInventory(player);
         Consumer<Player> completion = placementCompletions.remove(playerId);
         if (completion != null) {
             completion.accept(player);
@@ -248,7 +240,6 @@ public final class CanvasPlacementModeService {
             previewRemover.accept(session);
         }
         sessions.clearSessions();
-        sessions.clearInventories();
         placementCompletions.clear();
     }
 
@@ -279,23 +270,12 @@ public final class CanvasPlacementModeService {
     }
 
     private void restoreInventory(Player player) {
-        InventorySnapshot snapshot = sessions.removeInventory(player.getUniqueId());
-        inventoryRestorer.restore(player, snapshot);
+        vault.giveBack(player, InventoryVault.Layer.CANVAS_PLACEMENT);
     }
 
     @FunctionalInterface
     public interface StartHooks {
         void beforeStart(Player player);
-    }
-
-    @FunctionalInterface
-    public interface InventoryCleaner {
-        void clear(Player player);
-    }
-
-    @FunctionalInterface
-    public interface InventoryRestorer {
-        void restore(Player player, InventorySnapshot snapshot);
     }
 
     @FunctionalInterface

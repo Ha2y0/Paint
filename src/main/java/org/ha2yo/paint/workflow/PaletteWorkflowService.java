@@ -114,6 +114,14 @@ public final class PaletteWorkflowService {
     }
 
     public boolean openBoardAt(Player player, ArtworkPlacementCandidate candidate) {
+        return openBoardAt(player, candidate, false);
+    }
+
+    public boolean openRelayBoardAt(Player player, ArtworkPlacementCandidate candidate) {
+        return openBoardAt(player, candidate, true);
+    }
+
+    private boolean openBoardAt(Player player, ArtworkPlacementCandidate candidate, boolean relay) {
         if (paletteBoards == null) {
             return false;
         }
@@ -125,7 +133,7 @@ public final class PaletteWorkflowService {
                 brushRadii.getOrDefault(playerId, defaultBrushRadius),
                 mode,
                 canvasExists.test(playerId),
-                candidate
+                candidate, relay
         );
         if (opened) {
             paletteModes.put(playerId, mode);

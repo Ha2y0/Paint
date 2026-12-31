@@ -14,6 +14,7 @@ import org.bukkit.persistence.PersistentDataType;
 import org.ha2yo.paint.model.tool.Tool;
 
 import java.awt.Color;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,12 +49,18 @@ public final class ToolItemService {
     }
 
     public void giveToolItems(Player player, Map<UUID, Tool> selectedTools, boolean advanced, int preferredSlot) {
+        List<ItemStack> others = new ArrayList<>();
         for (int slot = 0; slot <= 8; slot++) {
+            ItemStack item = player.getInventory().getItem(slot);
+            if (item != null && !item.isEmpty() && !InventoryVault.isPaintItem(item)) {
+                others.add(item.clone());
+            }
             player.getInventory().setItem(slot, null);
         }
         for (Tool tool : Tool.tools(advanced)) {
             player.getInventory().setItem(tool.slot(), createToolItem(tool));
         }
+        InventoryVault.put(player, others);
         Tool selectedTool = Tool.fromSlot(preferredSlot, advanced);
         if (selectedTool == null) {
             selectedTool = Tool.defaultTool(advanced);

@@ -33,7 +33,14 @@ final class PaintToolInteractionBootstrap {
                 coreRuntime.featureService::stopDrawing,
                 coreRuntime.featureService::clearStrokeState,
                 coreRuntime.featureService::clearAdvancedPreview,
-                coreRuntime.toolItems::giveToolItems
+                panelRuntime.inventoryToolWorkflow::refreshTools
         );
+        panelRuntime.inventoryVault.refill(player -> {
+            if (panelRuntime.toolModeGuards.hasGuardedMode(player.getUniqueId())) {
+                panelRuntime.toolModeGuards.ensureModeTool(player);
+            } else if (panelRuntime.inventoryVault.holds(player.getUniqueId(), org.ha2yo.paint.service.InventoryVault.Layer.TOOLS)) {
+                panelRuntime.inventoryToolWorkflow.giveTools(player);
+            }
+        });
     }
 }

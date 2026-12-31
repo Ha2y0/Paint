@@ -2,7 +2,6 @@ package org.ha2yo.paint.workflow;
 
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.Action;
-import org.ha2yo.paint.manager.InventorySnapshot;
 import org.ha2yo.paint.mode.ArtworkPlacementModeService;
 import org.ha2yo.paint.mode.CanvasPlacementModeService;
 import org.ha2yo.paint.mode.ExhibitRemovalModeService;
@@ -59,27 +58,6 @@ public final class PlacementModeWorkflowService {
 
     public boolean isExhibitRemovalActive(UUID playerId) {
         return exhibitRemovalModes != null && exhibitRemovalModes.contains(playerId);
-    }
-
-    public void putArtworkInventory(UUID playerId, InventorySnapshot snapshot) {
-        if (artworkPlacementModes != null) {
-            artworkPlacementModes.putInventory(playerId, snapshot);
-        }
-    }
-
-    public void putExhibitRemovalInventory(UUID playerId, InventorySnapshot snapshot) {
-        if (exhibitRemovalModes != null) {
-            exhibitRemovalModes.putInventory(playerId, snapshot);
-        }
-    }
-
-    public void clearInventories() {
-        if (artworkPlacementModes != null) {
-            artworkPlacementModes.clearInventories();
-        }
-        if (exhibitRemovalModes != null) {
-            exhibitRemovalModes.clearInventories();
-        }
     }
 
     public void startArtwork(Player player, PaintArtwork artwork) {
@@ -143,18 +121,6 @@ public final class PlacementModeWorkflowService {
     public void ensureExhibitRemovalTool(Player player) {
         if (exhibitRemovalModes != null) {
             exhibitRemovalModes.ensureTool(player);
-        }
-    }
-
-    public void restoreArtworkInventory(Player player) {
-        if (artworkPlacementModes != null) {
-            artworkPlacementModes.restoreInventory(player);
-        }
-    }
-
-    public void restoreExhibitRemovalInventory(Player player) {
-        if (exhibitRemovalModes != null) {
-            exhibitRemovalModes.restoreInventory(player);
         }
     }
 

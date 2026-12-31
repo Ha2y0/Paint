@@ -1,6 +1,9 @@
 map-render:
+  # Paper 26.3 only. Fixed 5x5 canvases with unlimited observer range.
+  direct-frame-updates: false
   canvas-rgb-mode: true
   display-rgb-mode: false
+  # Set to 0 to send canvas updates to observers at any distance in the same world.
   observer-distance: 64.0
 
 free-mode: true

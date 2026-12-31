@@ -12,7 +12,8 @@ import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.util.HashMap;
+import java.util.Arrays;
+import java.util.WeakHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -53,13 +54,60 @@ public final class PixelMapRenderer extends MapRenderer {
     private final boolean throttleNonOwner;
     private final BooleanSupplier shaderRgbSupplier;
     private final Function<Player, PreviewOverlay> previewOverlayProvider;
-    private final Map<UUID, Integer> renderedVersions = new HashMap<>();
-    private final Map<UUID, Integer> renderedVoteCounts = new HashMap<>();
-    private final Map<UUID, Boolean> renderedShaderRgbStates = new HashMap<>();
-    private final Map<UUID, Integer> renderedOverlayVersions = new HashMap<>();
+    // A reconnect may supply a new, empty MapCanvas for the same player.
+    private record Painted(int version, int votes, boolean rgb, int overlay, byte[] pixels) {}
+    private final Map<MapCanvas, Painted> painted = new WeakHashMap<>();
+    // Invalidation can discard painted before Paper detaches this renderer.
+    private final Map<MapCanvas, Boolean> attached = new WeakHashMap<>();
+    private static final byte[] EMPTY_LAYER = new byte[128 * 128];
+    static { Arrays.fill(EMPTY_LAYER, (byte) -1); }
+
+    private static final ClassValue<java.util.Optional<java.lang.reflect.Field>> BUFFERS = new ClassValue<>() {
+        @Override protected java.util.Optional<java.lang.reflect.Field> computeValue(Class<?> type) {
+            if (type.getName().equals("org.bukkit.craftbukkit.map.CraftMapCanvas")) {
+                try {
+                    var field = type.getDeclaredField("buffer");
+                    if (field.getType() == byte[].class && field.trySetAccessible())
+                        return java.util.Optional.of(field);
+                } catch (ReflectiveOperationException | RuntimeException ignored) { }
+            }
+            return java.util.Optional.empty();
+        }
+    };
+
+    // Paper 26.3 tracks a dirty rectangle. Mark both corners via the public API
+    // so a full layer replacement doesn't visit all viewers for every pixel.
+    @SuppressWarnings({"deprecation", "removal"})
+    private static boolean replaceLayer(MapCanvas target, byte[] pixels) {
+        if (pixels.length != 16384) return false;
+        var field = BUFFERS.get(target.getClass()).orElse(null);
+        if (field == null) return false;
+        byte[] buffer;
+        try { buffer = (byte[]) field.get(target); }
+        catch (IllegalAccessException | IllegalArgumentException ignored) { return false; }
+        if (buffer == null || buffer.length != pixels.length) return false;
+        if (Arrays.equals(buffer, pixels)) return true;
+        // Force both setPixel calls to see a change even on a uniform background.
+        buffer[0] = (byte) ~pixels[0];
+        target.setPixel(0, 0, pixels[0]);
+        buffer[16383] = (byte) ~pixels[16383];
+        target.setPixel(127, 127, pixels[16383]);
+        System.arraycopy(pixels, 0, buffer, 0, pixels.length);
+        return true;
+    }
+
+    public void prepareForRemoval() {
+        for (MapCanvas target : attached.keySet()) replaceLayer(target, EMPTY_LAYER);
+        attached.clear();
+        painted.clear();
+    }
+    private record BlankTile(int size, int color, byte[] pixels) {}
+    private static volatile BlankTile blankTile;
     private final IntSupplier voteCountSupplier;
     private final Object cacheLock = new Object();
     private volatile byte[] cachedVanillaIndexes;
+    private record Patch(byte[] before, byte[] after, int[] offsets, int count) {}
+    private volatile Patch lastPatch;
     private volatile int cachedVersion = -1;
     private volatile int cachedVoteCount = -1;
     private volatile boolean cachedShaderRgb;
@@ -117,17 +165,12 @@ public final class PixelMapRenderer extends MapRenderer {
             return;
         }
 
-        int renderedVersion = renderedVersions.getOrDefault(playerId, -1);
+        Painted previous = painted.get(mapCanvas);
         int voteCount = Math.max(0, voteCountSupplier.getAsInt());
-        int renderedVoteCount = renderedVoteCounts.getOrDefault(playerId, -1);
         boolean shaderRgb = shaderRgbSupplier.getAsBoolean();
-        boolean renderedShaderRgb = renderedShaderRgbStates.getOrDefault(playerId, false);
         int overlayVersion = overlay == null ? 0 : overlay.version();
-        int renderedOverlayVersion = renderedOverlayVersions.getOrDefault(playerId, -1);
-        if (renderedVersion == tileVersion
-                && renderedVoteCount == voteCount
-                && renderedShaderRgb == shaderRgb
-                && renderedOverlayVersion == overlayVersion) {
+        if (previous != null && previous.version() == tileVersion && previous.votes() == voteCount
+                && previous.rgb() == shaderRgb && previous.overlay() == overlayVersion) {
             return;
         }
 
@@ -140,11 +183,43 @@ public final class PixelMapRenderer extends MapRenderer {
             vanillaIndexes = vanillaIndexes.clone();
             applyOverlay(vanillaIndexes, overlay, shaderRgb);
         }
-        VanillaMapEncoder.paint(mapCanvas, vanillaIndexes, mapSize, mapSize);
-        renderedVersions.put(playerId, renderedMap.version());
-        renderedVoteCounts.put(playerId, renderedMap.voteCount());
-        renderedShaderRgbStates.put(playerId, shaderRgb);
-        renderedOverlayVersions.put(playerId, overlayVersion);
+        // Base arrays are immutable and shared. Only a personal overlay owns a copy.
+        paintPrepared(mapCanvas, previous == null ? null : previous.pixels(), vanillaIndexes);
+        painted.put(mapCanvas, new Painted(renderedMap.version(), renderedMap.voteCount(),
+                shaderRgb, overlayVersion, vanillaIndexes));
+    }
+
+    @SuppressWarnings({"deprecation", "removal"})
+    private void paintPrepared(MapCanvas target, byte[] before, byte[] after) {
+        if (before == null && mapSize == 128 && replaceLayer(target, after)) {
+            attached.put(target, Boolean.TRUE);
+            return;
+        }
+        Patch patch = lastPatch;
+        // Only exact shared base images qualify. Overlays, reconnects and skipped
+        // versions must compare against the viewer's actual previous image.
+        if (patch == null || patch.before() != before || patch.after() != after) {
+            paintChanges(target, before, after, mapSize);
+            return;
+        }
+        for (int i = 0; i < patch.count(); i++) {
+            int offset = patch.offsets()[i];
+            target.setPixel(offset % mapSize, offset / mapSize, after[offset]);
+        }
+    }
+
+    @SuppressWarnings({"deprecation", "removal"})
+    static void paintChanges(MapCanvas target, byte[] before, byte[] after, int size) {
+        if (before == after) return;
+        for (int row = 0; row < after.length; row += size) {
+            int first = before == null ? 0 : Arrays.mismatch(before, row, row + size, after, row, row + size);
+            if (first < 0) continue;
+            for (int x = first; x < size; x++) {
+                if (before == null || before[row + x] != after[row + x]) {
+                    target.setPixel(x, row / size, after[row + x]);
+                }
+            }
+        }
     }
 
     private PreviewOverlay previewOverlay(Player player) {
@@ -152,10 +227,18 @@ public final class PixelMapRenderer extends MapRenderer {
             return null;
         }
         PreviewOverlay overlay = previewOverlayProvider.apply(player);
-        if (overlay == null || !canvasId.equals(overlay.canvasId())) {
+        if (overlay == null || !canvasId.equals(overlay.canvasId()) || !overlay.covers(tileX, tileY)) {
             return null;
         }
         return overlay;
+    }
+
+    // The screen header and per-player overlay must never mutate the shared base.
+    public byte[] screenTile(int version, PreviewOverlay overlay) {
+        prepareSync(version, 0);
+        byte[] image = cachedMap(version, 0, true).vanillaIndexes().clone();
+        if (overlay != null && overlay.covers(tileX, tileY)) applyOverlay(image, overlay, true);
+        return image;
     }
 
     private void applyOverlay(byte[] vanillaIndexes, PreviewOverlay overlay, boolean shaderRgb) {
@@ -163,7 +246,7 @@ public final class PixelMapRenderer extends MapRenderer {
         int tileTop = tileY * mapSize;
         int tileRight = tileLeft + mapSize;
         int tileBottom = tileTop + mapSize;
-        for (PreviewPixel pixel : overlay.pixels()) {
+        for (PreviewPixel pixel : overlay.pixelsOn(tileX, tileY)) {
             int panelX = mapMarginX + pixel.x() * drawScale;
             int panelY = mapMarginY + pixel.y() * drawScale;
             Color color = pixel.clearActiveLayer()
@@ -208,6 +291,7 @@ public final class PixelMapRenderer extends MapRenderer {
             }
         }
 
+        if (cachedVanillaIndexes == null) return prepareSyncMap(tileVersion, voteCount, shaderRgb);
         prepareAsync(tileVersion, voteCount, shaderRgb, null);
         synchronized (cacheLock) {
             if (cachedVanillaIndexes != null && cachedShaderRgb == shaderRgb) {
@@ -221,8 +305,10 @@ public final class PixelMapRenderer extends MapRenderer {
     }
 
     public void invalidateCache() {
+        painted.clear();
         synchronized (cacheLock) {
             cachedVanillaIndexes = null;
+            lastPatch = null;
             cachedVersion = -1;
             cachedVoteCount = -1;
             cachedShaderRgb = false;
@@ -233,12 +319,23 @@ public final class PixelMapRenderer extends MapRenderer {
     }
 
     public void prepareSync(int tileVersion, int voteCount) {
-        prepareSyncMap(tileVersion, voteCount, shaderRgbSupplier.getAsBoolean());
+        boolean rgb = shaderRgbSupplier.getAsBoolean();
+        synchronized (cacheLock) {
+            if (cachedVanillaIndexes != null && cachedVersion == tileVersion
+                    && cachedVoteCount == voteCount && cachedShaderRgb == rgb) return;
+        }
+        prepareSyncMap(tileVersion, voteCount, rgb);
     }
 
     private RenderedMap prepareSyncMap(int tileVersion, int voteCount, boolean shaderRgb) {
+        if (tryRgbPatch(tileVersion, voteCount, shaderRgb)) {
+            synchronized (cacheLock) {
+                return new RenderedMap(cachedVanillaIndexes, cachedVersion, cachedVoteCount);
+            }
+        }
         RenderedColors rendered = buildRenderedColors(canvas.snapshotMapTile(tileX, tileY), voteCount, shaderRgb);
         synchronized (cacheLock) {
+            lastPatch = null;
             cachedVanillaIndexes = rendered.vanillaIndexes();
             cachedVersion = tileVersion;
             cachedVoteCount = voteCount;
@@ -253,12 +350,48 @@ public final class PixelMapRenderer extends MapRenderer {
         }
     }
 
+    private boolean tryRgbPatch(int version, int votes, boolean rgb) {
+        if (!rgb || mapSize != 128 || drawScale != 2 || mapMarginX != 0 || mapMarginY != 0) return false;
+        byte[] before;
+        int base;
+        synchronized (cacheLock) {
+            if (!cachedShaderRgb || cachedVanillaIndexes == null || votes != cachedVoteCount
+                    || version <= cachedVersion) return false;
+            before = cachedVanillaIndexes;
+            base = cachedVersion;
+        }
+        PixelCanvas.RgbChanges changes = canvas.takeRgbChanges(tileX, tileY, base, version);
+        if (changes == null) return false;
+        byte[] after = before.clone();
+        int[] offsets = new int[changes.offsets().length * 4];
+        int count = 0;
+        for (int i = 0; i < changes.offsets().length; i++) {
+            int pos = changes.offsets()[i];
+            int x = pos % mapSize, y = pos / mapSize;
+            if (x < 4 && y < 4) continue; // RGB signature, always preserved.
+            Color color = changes.colors()[i];
+            RgbMapEncoder.writePixel(after, mapSize, mapSize, x, y, color == null ? backgroundColor : color);
+            for (int row = pos; row <= pos + mapSize; row += mapSize) {
+                if (before[row] != after[row]) offsets[count++] = row;
+                if (before[row + 1] != after[row + 1]) offsets[count++] = row + 1;
+            }
+        }
+        synchronized (cacheLock) {
+            if (cachedVersion != base || cachedVanillaIndexes != before) return false;
+            lastPatch = new Patch(before, after, offsets, count);
+            cachedVanillaIndexes = after;
+            cachedVersion = version;
+            return true;
+        }
+    }
+
     public boolean prepareAsync(int tileVersion, int voteCount, Runnable onReady) {
         return prepareAsync(tileVersion, voteCount, shaderRgbSupplier.getAsBoolean(), onReady);
     }
 
     private boolean prepareAsync(int tileVersion, int voteCount, boolean shaderRgb, Runnable onReady) {
         PERF_PREPARE_CALLS.increment();
+        if (tryRgbPatch(tileVersion, voteCount, shaderRgb)) return true;
         synchronized (cacheLock) {
             if (cachedVanillaIndexes != null
                     && cachedVersion == tileVersion
@@ -301,6 +434,7 @@ public final class PixelMapRenderer extends MapRenderer {
                             preparingVoteCount = -1;
                         }
                         if (throwable == null && rendered != null && tileVersion >= cachedVersion) {
+                            lastPatch = null;
                             cachedVanillaIndexes = rendered.vanillaIndexes();
                             cachedVersion = tileVersion;
                             cachedVoteCount = voteCount;
@@ -354,6 +488,14 @@ public final class PixelMapRenderer extends MapRenderer {
 
     private RenderedColors buildRenderedColors(Color[] snapshot, int voteCount, boolean shaderRgb) {
         Color[] colors = buildColors(snapshot, voteCount);
+        if (shaderRgb && mapMarginY == 0 && isBackground(colors)) {
+            BlankTile cached = blankTile;
+            if (cached == null || cached.size() != mapSize || cached.color() != backgroundColor.getRGB()) {
+                cached = new BlankTile(mapSize, backgroundColor.getRGB(), RgbMapEncoder.encode(colors, mapSize, mapSize));
+                blankTile = cached;
+            }
+            return new RenderedColors(cached.pixels());
+        }
         byte[] indexes = shaderRgb
                 ? RgbMapEncoder.encode(colors, mapSize, mapSize)
                 : VanillaMapEncoder.encode(colors, mapSize, mapSize);
@@ -361,6 +503,16 @@ public final class PixelMapRenderer extends MapRenderer {
     }
 
     private record RenderedColors(byte[] vanillaIndexes) {
+    }
+
+    private boolean isBackground(Color[] colors) {
+        // Match precisely the samples read by the 2x2 RGB encoder.
+        for (int y = 0; y < mapSize; y += 2) {
+            for (int x = 0; x < mapSize; x += 2) {
+                if (!backgroundColor.equals(colors[y * mapSize + x])) return false;
+            }
+        }
+        return true;
     }
 
     public record RenderPerfSnapshot(
@@ -377,7 +529,49 @@ public final class PixelMapRenderer extends MapRenderer {
     ) {
     }
 
-    public record PreviewOverlay(UUID canvasId, int version, java.util.List<PreviewPixel> pixels) {
+    public record PreviewOverlay(UUID canvasId, int version, java.util.List<PreviewPixel> pixels,
+                                 java.util.BitSet tiles, int columns, java.util.List<java.util.List<PreviewPixel>> byTile) {
+        public PreviewOverlay(UUID canvasId, int version, java.util.List<PreviewPixel> pixels) {
+            this(canvasId, version, pixels, null, 0, null);
+        }
+
+        public PreviewOverlay(UUID canvasId, int version, java.util.List<PreviewPixel> pixels, java.util.BitSet tiles, int columns) {
+            this(canvasId, version, pixels, tiles, columns, null);
+        }
+
+        /** 점을 칸별로 나눠 둔다. 큰 도형은 칸마다 모든 점을 훑으면 느리다. 순서는 칸 안에서 그대로다. */
+        public static PreviewOverlay sorted(UUID canvasId, int version, java.util.List<PreviewPixel> pixels, PixelCanvas canvas) {
+            int columns = canvas.blockWidth();
+            java.util.BitSet tiles = new java.util.BitSet();
+            java.util.List<java.util.List<PreviewPixel>> byTile = new java.util.ArrayList<>();
+            for (int tile = 0; tile < columns * canvas.blockHeight(); tile++) {
+                byTile.add(new java.util.ArrayList<>());
+            }
+            for (PreviewPixel pixel : pixels) {
+                if (pixel.x() < 0 || pixel.y() < 0 || pixel.x() >= canvas.width() || pixel.y() >= canvas.height()) {
+                    continue;
+                }
+                int left = canvas.mapMarginX() + pixel.x() * canvas.drawScale();
+                int top = canvas.mapMarginY() + pixel.y() * canvas.drawScale();
+                int lastColumn = Math.min(columns - 1, (left + canvas.drawScale() - 1) / canvas.mapSize());
+                int lastRow = Math.min(canvas.blockHeight() - 1, (top + canvas.drawScale() - 1) / canvas.mapSize());
+                for (int row = top / canvas.mapSize(); row <= lastRow; row++) {
+                    for (int column = left / canvas.mapSize(); column <= lastColumn; column++) {
+                        tiles.set(row * columns + column);
+                        byTile.get(row * columns + column).add(pixel);
+                    }
+                }
+            }
+            return new PreviewOverlay(canvasId, version, pixels, tiles, columns, byTile);
+        }
+
+        java.util.List<PreviewPixel> pixelsOn(int x, int y) {
+            return byTile == null ? pixels : byTile.get(y * columns + x);
+        }
+
+        public boolean covers(int x, int y) {
+            return tiles == null || tiles.get(y * columns + x);
+        }
     }
 
     public record PreviewPixel(int x, int y, Color color, boolean clearActiveLayer) {
@@ -391,15 +585,13 @@ public final class PixelMapRenderer extends MapRenderer {
     }
 
     private Color[] buildColors(Color[] tileSnapshot, int voteCount) {
-        Color[] colors = new Color[mapSize * mapSize];
-        int panelOffsetX = tileX * mapSize;
+        // snapshotMapTile already returns a private array for this render.
+        Color[] colors = tileSnapshot;
         int panelOffsetY = tileY * mapSize;
         for (int y = 0; y < mapSize; y++) {
             for (int x = 0; x < mapSize; x++) {
-                int panelY = panelOffsetY + y;
                 int index = y * mapSize + x;
-                Color color = tileSnapshot[index];
-                colors[index] = color == null ? frameColor(panelY) : color;
+                if (colors[index] == null) colors[index] = frameColor(panelOffsetY + y);
             }
         }
 

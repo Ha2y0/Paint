@@ -21,6 +21,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.Base64;
 import java.util.zip.GZIPInputStream;
 
@@ -48,20 +50,27 @@ public final class ArtworkStorageService {
     private static final String LAYER_SNAPSHOT_MAGIC = "PPL1";
 
     private final Paint plugin;
+    private final File dataFolder;
+    private CompletableFuture<List<PaintArtwork>> pendingWrite;
     private final int imageScale;
     private final Color backgroundColor;
     private final Map<UUID, PaintArtwork> artworks = new LinkedHashMap<>();
     private final Map<UUID, String> legacyMetadataLayerSnapshots = new HashMap<>();
     private File artworksDirectory;
+    // Every picture and entry is where a full save would put it, so one owner's file can be updated alone.
+    private boolean settled;
 
     public ArtworkStorageService(Paint plugin, int imageScale, Color backgroundColor) {
         this.plugin = plugin;
+        this.dataFolder = plugin.getDataFolder();
         this.imageScale = imageScale;
         this.backgroundColor = backgroundColor;
     }
 
     public void load() {
+        finishRoundWrite();
         artworks.clear();
+        settled = true;
         legacyMetadataLayerSnapshots.clear();
         artworksDirectory = new File(plugin.getDataFolder(), USER_METADATA_DIRECTORY);
         if (hasUserMetadataFiles()) {
@@ -106,7 +115,15 @@ public final class ArtworkStorageService {
         }
 
         for (String key : section.getKeys(false)) {
-            readArtwork(config, key).ifPresent(artwork -> artworks.put(artwork.id(), artwork));
+            Optional<PaintArtwork> read = readArtwork(config, key);
+            if (read.isEmpty()) {
+                continue;
+            }
+            PaintArtwork artwork = read.get();
+            boolean twice = artworks.put(artwork.id(), artwork) != null;
+            settled &= !twice && file.equals(ownerMetadataFile(artwork))
+                    && ownerArtworkDirectory(artwork.ownerName(), artwork.ownerId())
+                    .equals(new File(dataFolder, artwork.imagePath()).getParentFile());
         }
         return true;
     }
@@ -152,8 +169,133 @@ public final class ArtworkStorageService {
     }
 
     private PaintArtwork save(UUID ownerId, String ownerName, PaintCanvas canvas, String title, PixelCanvas.LayerSnapshot layerSnapshot) throws IOException {
-        if (!plugin.getDataFolder().exists() && !plugin.getDataFolder().mkdirs()) {
-            throw new IOException("Could not create " + plugin.getDataFolder().getPath());
+        finishRoundWrite();
+        if (settled && supportsOwnerUpdates()) {
+            return saveRoundEntry(ownerId, ownerName, canvas, title, layerSnapshot);
+        }
+        PaintArtwork artwork = writeNewArtwork(ownerId, ownerName, canvas, title, layerSnapshot);
+        artworks.put(artwork.id(), artwork);
+        saveMetadata();
+        return artwork;
+    }
+
+    // Rewriting every owner takes most of a second once there are over a hundred pictures.
+    private void saveMetadataOf(PaintArtwork artwork) throws IOException {
+        if (!settled || !supportsOwnerUpdates()) {
+            saveMetadata();
+            return;
+        }
+        File file = ownerMetadataFile(artwork);
+        YamlConfiguration config = loadOwnerMetadata(file);
+        if (artworks.containsKey(artwork.id())) {
+            writeArtwork(config, artwork);
+        } else {
+            config.set("artworks." + artwork.id(), null);
+        }
+        ConfigurationSection left = config.getConfigurationSection("artworks");
+        if (left == null || left.getKeys(false).isEmpty()) {
+            Files.deleteIfExists(file.toPath());
+        } else {
+            storeOwnerMetadata(file, config);
+        }
+    }
+
+    private YamlConfiguration loadOwnerMetadata(File file) throws IOException {
+        YamlConfiguration config = new YamlConfiguration();
+        if (!Files.notExists(file.toPath())) {
+            try {
+                config.load(file);
+            } catch (org.bukkit.configuration.InvalidConfigurationException e) {
+                throw new IOException("Invalid artwork metadata", e);
+            }
+            if (!config.isConfigurationSection("artworks")) throw new IOException("Missing artworks section");
+        }
+        return config;
+    }
+
+    private void storeOwnerMetadata(File file, YamlConfiguration config) throws IOException {
+        var directory = Files.createDirectories(file.getParentFile().toPath());
+        var temp = Files.createTempFile(directory, "round-", ".tmp");
+        try {
+            config.save(temp.toFile());
+            Files.move(temp, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    // A partial metadata directory would shadow flat or legacy files on the next load.
+    public boolean supportsOwnerUpdates() {
+        if (artworksDirectory == null || !legacyMetadataLayerSnapshots.isEmpty()) return false;
+        if (!artworksDirectory.exists()) return !legacyMetadataFile().exists() && artworks.isEmpty();
+        File[] flat = artworksDirectory.listFiles((dir, name) -> name.toLowerCase(java.util.Locale.ROOT).endsWith(".yml"));
+        if (flat == null || flat.length != 0 || legacyMetadataFile().exists()) return false;
+        return artworks.isEmpty() || metadataDirectory().isDirectory();
+    }
+
+    public record RoundEntry(UUID ownerId, String name, PaintCanvas snapshot, String title,
+                             PixelCanvas.LayerSnapshot layers) {}
+
+    // Called on the server thread with detached snapshots. Only the worker touches its YAML instances.
+    public CompletableFuture<List<PaintArtwork>> startRoundWrite(List<RoundEntry> entries) {
+        finishRoundWrite();
+        var batch = List.copyOf(entries);
+        var logger = plugin.getLogger();
+        pendingWrite = CompletableFuture.supplyAsync(() -> {
+            List<PaintArtwork> saved = new ArrayList<>();
+            for (var entry : batch) {
+                try {
+                    saved.add(writeRoundEntry(entry.ownerId(), entry.name(), entry.snapshot(), entry.title(), entry.layers()));
+                } catch (IOException | RuntimeException e) {
+                    logger.log(java.util.logging.Level.WARNING, "Paint round save failed for " + entry.ownerId(), e);
+                }
+            }
+            return List.copyOf(saved);
+        }, task -> Thread.ofPlatform().name("Paint-round-writer").start(task));
+        return pendingWrite;
+    }
+
+    // Main-thread barrier before any operation that could rewrite the metadata directory.
+    // The writer never waits for the server thread, including during plugin shutdown.
+    public void finishRoundWrite() {
+        var write = pendingWrite;
+        if (write == null) return;
+        try {
+            for (var artwork : write.join()) artworks.put(artwork.id(), artwork);
+        } finally {
+            pendingWrite = null;
+        }
+    }
+
+    public void publishCompletedRound(CompletableFuture<List<PaintArtwork>> write) {
+        // An intervening save may have already published this batch and started another.
+        if (write == pendingWrite && write.isDone()) finishRoundWrite();
+    }
+
+    public PaintArtwork saveRoundEntry(UUID ownerId, String ownerName, PaintCanvas canvas, String title,
+                                       PixelCanvas.LayerSnapshot layers) throws IOException {
+        finishRoundWrite();
+        PaintArtwork artwork = writeRoundEntry(ownerId, ownerName, canvas, title, layers);
+        artworks.put(artwork.id(), artwork);
+        return artwork;
+    }
+
+    private PaintArtwork writeRoundEntry(UUID ownerId, String ownerName, PaintCanvas canvas, String title,
+                                        PixelCanvas.LayerSnapshot layers) throws IOException {
+        String name = ownerName == null || ownerName.isBlank() ? ownerId.toString() : ownerName;
+        File file = ownerMetadataFile(name, ownerId);
+        // Read the list first. If it cannot be read, no picture is written either.
+        YamlConfiguration config = loadOwnerMetadata(file);
+        PaintArtwork artwork = writeNewArtwork(ownerId, name, canvas, title, layers);
+        writeArtwork(config, artwork);
+        storeOwnerMetadata(file, config);
+        return artwork;
+    }
+
+    private PaintArtwork writeNewArtwork(UUID ownerId, String ownerName, PaintCanvas canvas, String title,
+                                         PixelCanvas.LayerSnapshot layerSnapshot) throws IOException {
+        if (!dataFolder.exists() && !dataFolder.mkdirs()) {
+            throw new IOException("Could not create " + dataFolder.getPath());
         }
 
         UUID id = UUID.randomUUID();
@@ -181,8 +323,6 @@ public final class ArtworkStorageService {
                 createdAt,
                 relativePath(outputFile)
         );
-        artworks.put(id, artwork);
-        saveMetadata();
         return artwork;
     }
 
@@ -191,6 +331,7 @@ public final class ArtworkStorageService {
     }
 
     public PaintArtwork overwrite(Player player, PaintCanvas canvas, String title, UUID artworkId, PixelCanvas.LayerSnapshot layerSnapshot) throws IOException {
+        finishRoundWrite();
         PaintArtwork current = artworks.get(artworkId);
         if (current == null || !current.ownerId().equals(player.getUniqueId())) {
             throw new IOException("Artwork not found: " + artworkId);
@@ -216,7 +357,7 @@ public final class ArtworkStorageService {
                 current.imagePath()
         );
         artworks.put(updated.id(), updated);
-        saveMetadata();
+        saveMetadataOf(updated);
         return updated;
     }
 
@@ -299,6 +440,7 @@ public final class ArtworkStorageService {
         return findByTitle(ownerId, title, excludedArtworkId).isPresent();
     }
     public boolean delete(UUID ownerId, UUID artworkId) throws IOException {
+        finishRoundWrite();
         PaintArtwork artwork = artworks.get(artworkId);
         if (artwork == null || !artwork.ownerId().equals(ownerId)) {
             return false;
@@ -311,7 +453,7 @@ public final class ArtworkStorageService {
         }
         deleteLayerSnapshot(imageFile);
         deleteEmptyDirectory(imageFile.getParentFile());
-        saveMetadata();
+        saveMetadataOf(artwork);
         return true;
     }
 
@@ -455,6 +597,7 @@ public final class ArtworkStorageService {
 
         deleteStaleUserMetadataFiles(writtenFiles);
         backupFlatUserMetadataFiles(writtenFiles);
+        settled = true;
     }
 
     private void writeArtwork(YamlConfiguration config, PaintArtwork artwork) {
@@ -556,7 +699,11 @@ public final class ArtworkStorageService {
     }
 
     private File ownerMetadataFile(PaintArtwork artwork) {
-        return new File(metadataDirectory(), ownerDirectoryName(artwork.ownerName(), artwork.ownerId()) + ".yml");
+        return ownerMetadataFile(artwork.ownerName(), artwork.ownerId());
+    }
+
+    private File ownerMetadataFile(String ownerName, UUID ownerId) {
+        return new File(metadataDirectory(), ownerDirectoryName(ownerName, ownerId) + ".yml");
     }
 
     private File metadataDirectory() {
@@ -840,7 +987,7 @@ public final class ArtworkStorageService {
     }
 
     private String relativePath(File file) {
-        return plugin.getDataFolder().toPath().relativize(file.toPath()).toString().replace(File.separatorChar, '/');
+        return dataFolder.toPath().relativize(file.toPath()).toString().replace(File.separatorChar, '/');
     }
 
     private static String safeFileName(String value) {

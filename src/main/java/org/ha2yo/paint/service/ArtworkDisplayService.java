@@ -42,8 +42,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.world.EntitiesLoadEvent;
 
-public final class ArtworkDisplayService {
+public final class ArtworkDisplayService implements Listener {
     private static final String DISPLAY_TAG = "paint_exhibit_display";
     private static final Material DEFAULT_FRAME_MATERIAL = Material.DARK_OAK_PLANKS;
     private static final double FRAME_THICKNESS = 0.20D;
@@ -61,6 +65,9 @@ public final class ArtworkDisplayService {
     private final Map<UUID, List<UUID>> entityIdsByExhibit = new HashMap<>();
     private final Map<UUID, ReusableMapPoolService.MapLease> mapLeasesByExhibit = new HashMap<>();
     private final Set<UUID> displayEntityIds = new HashSet<>();
+    private record DisplayChunk(UUID worldId, int x, int z) {}
+    private record DisplayPart(List<UUID> ids, int index, Function<World, Entity> create) {}
+    private final Map<DisplayChunk, List<DisplayPart>> partsByChunk = new HashMap<>();
     private final Set<BlockKey> protectedBlocks = new HashSet<>();
     private final Set<ExhibitFaceKey> occupiedFaces = new HashSet<>();
     private File exhibitsFile;
@@ -77,6 +84,7 @@ public final class ArtworkDisplayService {
         this.backgroundColor = backgroundColor;
         this.shaderRgbEnabled = shaderRgbEnabled;
         this.reusableMaps = reusableMaps;
+        plugin.getServer().getPluginManager().registerEvents(this, plugin);
     }
 
     public void load() {
@@ -85,6 +93,7 @@ public final class ArtworkDisplayService {
         YamlConfiguration config = YamlConfiguration.loadConfiguration(exhibitsFile);
         ConfigurationSection section = config.getConfigurationSection("exhibits");
         if (section == null) {
+            clearDisplays();
             return;
         }
 
@@ -173,6 +182,7 @@ public final class ArtworkDisplayService {
     }
 
     public void clearDisplays() {
+        partsByChunk.clear();
         for (List<UUID> ids : entityIdsByExhibit.values()) {
             for (UUID id : ids) {
                 Entity entity = Bukkit.getEntity(id);
@@ -191,10 +201,52 @@ public final class ArtworkDisplayService {
         occupiedFaces.clear();
         for (World world : plugin.getServer().getWorlds()) {
             for (Entity entity : new ArrayList<>(world.getEntities())) {
-                if (entity.getScoreboardTags().contains(DISPLAY_TAG)) {
-                    entity.remove();
-                }
+                removeOrphan(entity);
             }
+        }
+    }
+
+    private void removeOrphan(Entity entity) {
+        if ((entity instanceof ItemFrame || entity instanceof BlockDisplay)
+                && entity.getScoreboardTags().contains(DISPLAY_TAG)
+                && !displayEntityIds.contains(entity.getUniqueId())) {
+            entity.remove();
+        }
+    }
+
+    // Only exhibits.yml is durable. Keep the tile item or border geometry, never the source image.
+    private void addPart(World world, List<UUID> ids, Function<World, Entity> create) {
+        Entity entity = create.apply(world);
+        Location loc = entity.getLocation();
+        DisplayChunk key = new DisplayChunk(world.getUID(), loc.getBlockX() >> 4, loc.getBlockZ() >> 4);
+        partsByChunk.computeIfAbsent(key, ignored -> new ArrayList<>())
+                .add(new DisplayPart(ids, ids.size(), create));
+        ids.add(entity.getUniqueId());
+        displayEntityIds.add(entity.getUniqueId());
+    }
+
+    @EventHandler
+    public void onEntitiesLoad(EntitiesLoadEvent event) {
+        event.getEntities().forEach(this::removeOrphan);
+        var chunk = event.getChunk();
+        DisplayChunk key = new DisplayChunk(chunk.getWorld().getUID(), chunk.getX(), chunk.getZ());
+        if (!partsByChunk.containsKey(key)) return;
+        // Defer spawning until Paper has finished attaching entities to this chunk.
+        plugin.getServer().getScheduler().runTask(plugin, () -> {
+            if (chunk.isLoaded() && chunk.isEntitiesLoaded()) restoreParts(key, chunk.getWorld());
+        });
+    }
+
+    private void restoreParts(DisplayChunk key, World world) {
+        List<DisplayPart> parts = partsByChunk.get(key);
+        if (parts == null) return;
+        for (DisplayPart part : parts) {
+            UUID old = part.ids().get(part.index());
+            if (Bukkit.getEntity(old) != null) continue;
+            UUID replacement = part.create().apply(world).getUniqueId();
+            part.ids().set(part.index(), replacement);
+            displayEntityIds.remove(old);
+            displayEntityIds.add(replacement);
         }
     }
 
@@ -296,6 +348,9 @@ public final class ArtworkDisplayService {
         boolean shaderRgb = shaderRgbEnabled.getAsBoolean();
         BufferedImage image = displayImage(resized, shaderRgb);
         Block origin = world.getBlockAt(exhibit.x(), exhibit.y(), exhibit.z());
+        boolean voting = origin.getMetadata("crayon-vote-artwork").stream().anyMatch(value ->
+                value.getOwningPlugin() != null && "PixelPainter".equals(value.getOwningPlugin().getName())
+                        && exhibit.artworkId().equals(value.value()));
         BlockFace front = exhibit.facing().getOppositeFace();
         List<UUID> entityIds = new ArrayList<>();
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(
@@ -312,13 +367,10 @@ public final class ArtworkDisplayService {
                     protectedBlocks.add(blockKey);
                     occupiedFaces.add(new ExhibitFaceKey(blockKey, exhibit.facing()));
 
-                    ItemFrame frame = spawnMapFrame(world, block, front);
-                    frame.addScoreboardTag(DISPLAY_TAG);
-                    entityIds.add(frame.getUniqueId());
-                    displayEntityIds.add(frame.getUniqueId());
+                    Location location = block.getRelative(front).getLocation().add(0.5D, 0.5D, 0.5D);
                     int tileY = isHorizontal(front) ? y : exhibit.height() - 1 - y;
                     int mapIndex = y * exhibit.width() + x;
-                    frame.setItem(createMapItem(
+                    ItemStack tile = createMapItem(
                             mapLease,
                             mapIndex,
                             image,
@@ -328,7 +380,8 @@ public final class ArtworkDisplayService {
                             exhibit.right(),
                             exhibit.up(),
                             shaderRgb
-                    ), false);
+                    );
+                    addPart(world, entityIds, target -> spawnMapFrame(target, location, front, voting, tile));
                 }
             }
             spawnFrameBorder(world, origin, exhibit, front, entityIds);
@@ -415,6 +468,10 @@ public final class ArtworkDisplayService {
             reusableMaps.release(mapLease);
             return;
         }
+        partsByChunk.values().removeIf(parts -> {
+            parts.removeIf(part -> part.ids() == ids);
+            return parts.isEmpty();
+        });
         try {
             for (UUID id : ids) {
                 displayEntityIds.remove(id);
@@ -428,22 +485,20 @@ public final class ArtworkDisplayService {
         }
     }
 
-    private ItemFrame spawnMapFrame(World world, Block backingBlock, BlockFace front) {
-        Location location = backingBlock.getRelative(front).getLocation().add(0.5D, 0.5D, 0.5D);
-        removeExistingItemFrames(world, location);
-        ItemFrame frame = world.spawn(location, ItemFrame.class);
+    private ItemFrame spawnMapFrame(World world, Location location, BlockFace front, boolean voting, ItemStack tile) {
+        location.setWorld(world);
+        for (Entity entity : world.getNearbyEntities(location, 0.25D, 0.25D, 0.25D)) {
+            if (entity instanceof ItemFrame) removeOrphan(entity);
+        }
+        ItemFrame frame = voting ? world.spawn(location, org.bukkit.entity.GlowItemFrame.class)
+                : world.spawn(location, ItemFrame.class);
+        frame.setPersistent(false);
+        frame.addScoreboardTag(DISPLAY_TAG);
         frame.setFacingDirection(front, true);
         frame.setFixed(true);
         frame.setVisible(false);
+        frame.setItem(tile, false);
         return frame;
-    }
-
-    private void removeExistingItemFrames(World world, Location location) {
-        for (Entity entity : world.getNearbyEntities(location, 0.25D, 0.25D, 0.25D)) {
-            if (entity instanceof ItemFrame) {
-                entity.remove();
-            }
-        }
     }
 
     private ItemStack createMapItem(
@@ -678,7 +733,14 @@ public final class ArtworkDisplayService {
         location.setYaw(yawFor(front));
         location.setPitch(pitchFor(front));
 
+        addPart(world, entityIds, target -> createBorder(target, location, material, width, height, depth));
+    }
+
+    private BlockDisplay createBorder(World world, Location location, Material material,
+                                      double width, double height, double depth) {
+        location.setWorld(world);
         BlockDisplay display = world.spawn(location, BlockDisplay.class);
+        display.setPersistent(false);
         display.addScoreboardTag(DISPLAY_TAG);
         display.setBlock(material.createBlockData());
         display.setBillboard(Display.Billboard.FIXED);
@@ -691,8 +753,7 @@ public final class ArtworkDisplayService {
                 new Vector3f((float) width, (float) height, (float) depth),
                 new AxisAngle4f(0.0F, 0.0F, 1.0F, 0.0F)
         ));
-        entityIds.add(display.getUniqueId());
-        displayEntityIds.add(display.getUniqueId());
+        return display;
     }
 
     private Vector vectorOf(BlockFace face) {

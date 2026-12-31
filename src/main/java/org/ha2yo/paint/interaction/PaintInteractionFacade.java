@@ -140,6 +140,9 @@ public final class PaintInteractionFacade {
     boolean handleLookedArtworkPreviewLeftClick(Player player) {
         return artworkGalleryWorkflow != null && artworkGalleryWorkflow.handleLookedLeftClick(player);
     }
+    boolean isLookingPaintPanel(Player player) {
+        return paintPanels != null && paintPanels.lookedClick(player, 10.0D) != null;
+    }
     boolean isLookingArtworkPreview(Player player) {
         return artworkGalleryWorkflow != null && artworkGalleryWorkflow.isLooking(player);
     }

@@ -22,6 +22,7 @@ public final class ToolModeGuardService {
     private final Predicate<UUID> exhibitRemovalActive;
     private final Predicate<UUID> manualStationPlacementActive;
     private final Predicate<Integer> artworkFrameMaterialSlot;
+    private final Predicate<PlayerItemHeldEvent> stationEditSlotHandler;
     private final Consumer<Player> paintPanelToolEnsurer;
     private final Consumer<Player> artworkPlacementToolEnsurer;
     private final Consumer<Player> canvasPlacementToolEnsurer;
@@ -43,6 +44,7 @@ public final class ToolModeGuardService {
             Predicate<UUID> exhibitRemovalActive,
             Predicate<UUID> manualStationPlacementActive,
             Predicate<Integer> artworkFrameMaterialSlot,
+            Predicate<PlayerItemHeldEvent> stationEditSlotHandler,
             Consumer<Player> paintPanelToolEnsurer,
             Consumer<Player> artworkPlacementToolEnsurer,
             Consumer<Player> canvasPlacementToolEnsurer,
@@ -63,6 +65,7 @@ public final class ToolModeGuardService {
         this.exhibitRemovalActive = exhibitRemovalActive;
         this.manualStationPlacementActive = manualStationPlacementActive;
         this.artworkFrameMaterialSlot = artworkFrameMaterialSlot;
+        this.stationEditSlotHandler = stationEditSlotHandler;
         this.paintPanelToolEnsurer = paintPanelToolEnsurer;
         this.artworkPlacementToolEnsurer = artworkPlacementToolEnsurer;
         this.canvasPlacementToolEnsurer = canvasPlacementToolEnsurer;
@@ -109,6 +112,9 @@ public final class ToolModeGuardService {
     }
 
     public boolean guardSlotChange(PlayerItemHeldEvent event) {
+        if (stationEditSlotHandler.test(event)) {
+            return true;
+        }
         Player player = event.getPlayer();
         UUID playerId = player.getUniqueId();
         if (paintPanelActive.test(playerId)) {
@@ -193,7 +199,7 @@ public final class ToolModeGuardService {
         return false;
     }
 
-    private boolean hasGuardedMode(UUID playerId) {
+    public boolean hasGuardedMode(UUID playerId) {
         return paintPanelActive.test(playerId)
                 || artworkPlacementActive.test(playerId)
                 || canvasPlacementActive.test(playerId)
@@ -211,7 +217,7 @@ public final class ToolModeGuardService {
         return hotbarButton >= 0 && artworkFrameMaterialSlot.test(hotbarButton);
     }
 
-    private void ensureModeTool(Player player) {
+    public void ensureModeTool(Player player) {
         UUID playerId = player.getUniqueId();
         if (paintPanelActive.test(playerId)) {
             paintPanelToolEnsurer.accept(player);

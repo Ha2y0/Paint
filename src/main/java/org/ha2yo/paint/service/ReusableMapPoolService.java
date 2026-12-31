@@ -192,6 +192,8 @@ public final class ReusableMapPoolService {
 
     private void prepare(MapSlot slot, MapRenderer renderer) {
         for (MapRenderer existingRenderer : new ArrayList<>(slot.mapView.getRenderers())) {
+            if (existingRenderer instanceof org.ha2yo.paint.renderer.PixelMapRenderer pixels)
+                pixels.prepareForRemoval();
             slot.mapView.removeRenderer(existingRenderer);
         }
         slot.mapView.addRenderer(renderer);

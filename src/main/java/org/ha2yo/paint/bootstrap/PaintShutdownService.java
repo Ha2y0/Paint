@@ -14,6 +14,7 @@ public final class PaintShutdownService {
         var drawingRuntime = runtime.drawing();
         var canvasRuntime = runtime.canvas();
         var artworkRuntime = runtime.artwork();
+        if (artworkRuntime.artworkStorage != null) artworkRuntime.artworkStorage.finishRoundWrite();
         var placementRuntime = runtime.placement();
         var panelRuntime = runtime.panel();
         if (coreRuntime.paintTask != null) {
@@ -38,9 +39,10 @@ public final class PaintShutdownService {
             }
             if (panelRuntime.inventoryToolWorkflow != null) {
                 panelRuntime.inventoryToolWorkflow.endPaintPanelMode(player, true);
-                panelRuntime.inventoryToolWorkflow.restoreArtworkPlacementInventory(player);
-                panelRuntime.inventoryToolWorkflow.restoreExhibitRemovalInventory(player);
                 panelRuntime.inventoryToolWorkflow.restoreInventory(player);
+            }
+            if (panelRuntime.inventoryVault != null) {
+                panelRuntime.inventoryVault.settle(player);
             }
         }
         placementRuntime.placementUiWorkflow.clearCanvasPreviews();
@@ -67,7 +69,6 @@ public final class PaintShutdownService {
         if (canvasRuntime.paletteBoards != null) {
             canvasRuntime.paletteBoards.clearAll();
         }
-        panelRuntime.inventoryModes.clearAll();
         drawingRuntime.selectedColors.clear();
         drawingRuntime.selectedTools.clear();
         drawingRuntime.advancedToolModes.clear();
@@ -91,9 +92,6 @@ public final class PaintShutdownService {
         artworkRuntime.editingArtworkIds.clear();
         if (artworkRuntime.artworkGalleryWorkflow != null) {
             artworkRuntime.artworkGalleryWorkflow.clearAll();
-        }
-        if (placementRuntime.placementModeWorkflow != null) {
-            placementRuntime.placementModeWorkflow.clearInventories();
         }
         if (panelRuntime.paintPanelModes != null) {
             panelRuntime.paintPanelModes.clearAll();

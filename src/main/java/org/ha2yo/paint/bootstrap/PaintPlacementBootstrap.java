@@ -15,6 +15,14 @@ import org.ha2yo.paint.workflow.ToolModeGuardService;
 final class PaintPlacementBootstrap {
     private PaintPlacementBootstrap() {
     }
+    /** 새 작업을 시작하기 전에 하던 놓기/치우기를 끝낸다. */
+    private static void endOthers(PaintApplication c, org.bukkit.entity.Player player) {
+        var panel = c.runtime().panel();
+        panel.inventoryToolWorkflow.endPlacementModes(player);
+        if (panel.manualStationWorkflow != null) {
+            panel.manualStationWorkflow.endPlacement(player, false);
+        }
+    }
     static void configure(PaintApplication c) {
         var runtime = c.runtime();
         var coreRuntime = runtime.core();
@@ -38,12 +46,9 @@ final class PaintPlacementBootstrap {
                 PaintApplication.PREVIEW_ACTION_CANVAS_PLACEMENT,
                 player -> {
                     coreRuntime.featureService.endArtworkPreview(player);
-                    placementRuntime.placementUiWorkflow.endCanvas(player, false);
-                    placementRuntime.placementUiWorkflow.endArtwork(player, false);
-                    placementRuntime.placementUiWorkflow.endExhibitRemoval(player, false);
+                    endOthers(c, player);
                 },
-                panelRuntime.inventoryToolWorkflow::clearArtworkPlacementInventory,
-                panelRuntime.inventoryToolWorkflow::restoreModeInventory,
+                panelRuntime.inventoryVault,
                 placementRuntime.placementPreviews::canvasCandidate,
                 placementRuntime.placementPreviews::spawnDisplays,
                 coreRuntime.featureService::removeCanvasPlacementDisplays,
@@ -55,7 +60,6 @@ final class PaintPlacementBootstrap {
                         width,
                         height
                 ),
-                panelRuntime.inventoryModes::putIfAbsent,
                 panelRuntime.inventoryToolWorkflow::giveTools
         );
         placementRuntime.artworkPlacementModes = new ArtworkPlacementModeService(
@@ -68,10 +72,9 @@ final class PaintPlacementBootstrap {
                 PaintApplication.PREVIEW_ACTION_ARTWORK_PLACEMENT,
                 player -> {
                     coreRuntime.featureService.endArtworkPreview(player);
-                    placementRuntime.placementUiWorkflow.endArtwork(player, false);
+                    endOthers(c, player);
                 },
-                panelRuntime.inventoryToolWorkflow::clearArtworkPlacementInventory,
-                panelRuntime.inventoryToolWorkflow::restoreModeInventory,
+                panelRuntime.inventoryVault,
                 placementRuntime.placementPreviews::artworkCandidate,
                 placementRuntime.placementPreviews::spawnDisplays,
                 coreRuntime.featureService::removeArtworkPlacementDisplays,
@@ -113,13 +116,11 @@ final class PaintPlacementBootstrap {
                 PaintApplication.PREVIEW_ACTION_EXHIBIT_REMOVAL,
                 player -> {
                     coreRuntime.featureService.endArtworkPreview(player);
-                    placementRuntime.placementUiWorkflow.endArtwork(player, false);
-                    placementRuntime.placementUiWorkflow.endExhibitRemoval(player, false);
+                    endOthers(c, player);
                     player.closeInventory();
                     coreRuntime.featureService.clearPaintPanel(player.getUniqueId());
                 },
-                panelRuntime.inventoryToolWorkflow::clearArtworkPlacementInventory,
-                panelRuntime.inventoryToolWorkflow::restoreModeInventory,
+                panelRuntime.inventoryVault,
                 placementRuntime.exhibitRemovalWorkflow::lookedExhibit,
                 player -> {
                     LookResult look = canvasRuntime.canvasLookService.lookedCanvas(
@@ -159,6 +160,8 @@ final class PaintPlacementBootstrap {
                 playerId -> panelRuntime.manualStationWorkflow != null
                         && panelRuntime.manualStationWorkflow.isPlacementActive(playerId),
                 placementRuntime.placementModeWorkflow::isArtworkFrameMaterialSlot,
+                event -> panelRuntime.manualStationWorkflow != null
+                        && panelRuntime.manualStationWorkflow.handleEditSlotChange(event),
                 panelRuntime.inventoryToolWorkflow::ensurePaintPanelTool,
                 panelRuntime.inventoryToolWorkflow::ensureArtworkPlacementTool,
                 panelRuntime.inventoryToolWorkflow::ensureCanvasPlacementTool,

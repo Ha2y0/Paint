@@ -1,5 +1,7 @@
 package org.ha2yo.paint.service;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
@@ -10,6 +12,7 @@ import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.TextDisplay;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Transformation;
 import org.bukkit.util.Vector;
@@ -64,6 +67,12 @@ public final class PlacementPreviewService {
     }
 
     public ArtworkPlacementCandidate canvasCandidate(Player player, int width, int height, int preferredDistance) {
+        return canvasCandidate(player, width, height, preferredDistance, key -> false);
+    }
+
+    /** ownBlocks: 옮기려는 캔버스 자신의 블록. 비어 있는 자리로 본다. */
+    public ArtworkPlacementCandidate canvasCandidate(
+            Player player, int width, int height, int preferredDistance, Predicate<BlockKey> ownBlocks) {
         BlockFace playerFacing = cardinalFace(player);
         RayTraceResult rayTrace = player.rayTraceBlocks(preferredDistance, FluidCollisionMode.NEVER);
         if (rayTrace != null && rayTrace.getHitBlock() != null && rayTrace.getHitBlockFace() != null) {
@@ -73,14 +82,15 @@ public final class PlacementPreviewService {
                 BlockFace right = rightOf(facing);
                 Block centerBlock = rayTrace.getHitBlock();
                 Block origin = offsetBlock(offsetBlock(centerBlock, right, -(width / 2)), BlockFace.UP, -(height / 2));
-                boolean valid = canPlaceCanvasOnWall(origin, front, right, width, height);
+                boolean valid = canPlaceCanvasOnWall(origin, front, right, width, height, ownBlocks);
                 return new ArtworkPlacementCandidate(player.getWorld(), origin, facing, right, BlockFace.UP, valid, true);
             }
         }
-        return airCanvasCandidate(player, playerFacing, width, height, preferredDistance);
+        return airCanvasCandidate(player, playerFacing, width, height, preferredDistance, ownBlocks);
     }
 
-    private ArtworkPlacementCandidate airCanvasCandidate(Player player, BlockFace playerFacing, int width, int height, int preferredDistance) {
+    private ArtworkPlacementCandidate airCanvasCandidate(
+            Player player, BlockFace playerFacing, int width, int height, int preferredDistance, Predicate<BlockKey> ownBlocks) {
         Vector direction = player.getEyeLocation().getDirection();
         if (direction.lengthSquared() < 1.0E-6D) {
             direction = vectorOf(playerFacing);
@@ -92,20 +102,73 @@ public final class PlacementPreviewService {
         Block centerBlock = player.getWorld().getBlockAt(center.getBlockX(), center.getBlockY(), center.getBlockZ());
         BlockFace right = rightOf(playerFacing);
         Block origin = offsetBlock(offsetBlock(centerBlock, right, -(width / 2)), BlockFace.UP, -(height / 2));
-        boolean valid = canPlaceCanvasInAir(origin, playerFacing, right, width, height);
+        boolean valid = canPlaceCanvasInAir(origin, playerFacing, right, width, height, ownBlocks);
         return new ArtworkPlacementCandidate(player.getWorld(), origin, playerFacing, right, BlockFace.UP, valid, false);
     }
 
     public List<UUID> spawnDisplays(UUID ownerId, ArtworkPlacementCandidate candidate, int width, int height) {
+        return spawnDisplays(ownerId, candidate, width, height, -0.48D);
+    }
+
+    public List<UUID> spawnDisplays(
+            UUID ownerId, ArtworkPlacementCandidate candidate, int width, int height, double surfaceOffset) {
         Material material = candidate.valid() ? Material.BLUE_CONCRETE : Material.RED_CONCRETE;
         List<UUID> displayIds = new ArrayList<>();
         BlockFace front = candidate.facing().getOppositeFace();
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                Block backing = candidate.origin().getRelative(candidate.right(), x).getRelative(candidate.up(), y);
-                Block displayBlock = previewDisplayBlock(backing, front, candidate.snappedToSurface());
-                spawnOutline(ownerId, displayIds, displayBlock, material, candidate.right(), candidate.up(), front, candidate.snappedToSurface());
+        try {
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    Block backing = candidate.origin().getRelative(candidate.right(), x).getRelative(candidate.up(), y);
+                    Block displayBlock = previewDisplayBlock(backing, front, candidate.snappedToSurface());
+                    spawnOutline(ownerId, displayIds, displayBlock, material, candidate.right(), candidate.up(), front,
+                            candidate.snappedToSurface() ? surfaceOffset : 0.0D);
+                }
             }
+        } catch (RuntimeException failure) {
+            removeDisplays(displayIds);
+            throw failure;
+        }
+        return displayIds;
+    }
+
+    /** 이미 놓인 부분을 알려 주는 테두리와 이름. 그 플레이어에게만 보인다. */
+    public List<UUID> spawnFrame(
+            Player owner, Block corner, BlockFace right, BlockFace front, int width, int height, String label) {
+        List<UUID> displayIds = new ArrayList<>();
+        UUID ownerId = owner.getUniqueId();
+        Material material = Material.LIME_CONCRETE;
+        double middleRight = (width - 1) / 2.0D;
+        double middleUp = (height - 1) / 2.0D;
+        double edge = 0.48D;
+        double thickness = 0.06D;
+        double depth = 0.035D;
+        double offset = -0.38D;
+        try {
+            spawnLine(ownerId, displayIds, corner, material, right, middleRight, BlockFace.UP, -edge, front, offset, width, thickness, depth);
+            spawnLine(ownerId, displayIds, corner, material, right, middleRight, BlockFace.UP, height - 1 + edge, front, offset, width, thickness, depth);
+            spawnLine(ownerId, displayIds, corner, material, right, -edge, BlockFace.UP, middleUp, front, offset, thickness, height, depth);
+            spawnLine(ownerId, displayIds, corner, material, right, width - 1 + edge, BlockFace.UP, middleUp, front, offset, thickness, height, depth);
+            Location top = corner.getLocation().add(0.5D, height + 0.1D, 0.5D)
+                    .add(vectorOf(right).multiply(middleRight));
+            TextDisplay text = corner.getWorld().spawn(top, TextDisplay.class, entity -> {
+                PaintTransientCleanupService.prepare(entity, previewTag);
+                entity.text(Component.text(label, NamedTextColor.GREEN));
+                entity.setBillboard(Display.Billboard.CENTER);
+                entity.setBrightness(new Display.Brightness(15, 15));
+            });
+            displayIds.add(text.getUniqueId());
+            showOnlyToOwner(text, ownerId);
+            for (UUID displayId : displayIds) {
+                Entity entity = Bukkit.getEntity(displayId);
+                if (entity != null) {
+                    // 편집 중에 들어온 사람에게도 보이지 않게 한다.
+                    owner.showEntity(plugin, entity);
+                    entity.setVisibleByDefault(false);
+                }
+            }
+        } catch (RuntimeException failure) {
+            removeDisplays(displayIds);
+            throw failure;
         }
         return displayIds;
     }
@@ -193,19 +256,18 @@ public final class PlacementPreviewService {
         return true;
     }
 
-    private boolean canPlaceCanvasInAir(Block origin, BlockFace facing, BlockFace right, int width, int height) {
+    private boolean canPlaceCanvasInAir(
+            Block origin, BlockFace facing, BlockFace right, int width, int height, Predicate<BlockKey> ownBlocks) {
         BlockFace front = facing.getOppositeFace();
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) {
                 Block backing = origin.getRelative(right, x).getRelative(BlockFace.UP, y);
-                if (!isDisplaySpaceClear(backing)) {
-                    return false;
-                }
-                if (blockedBlock.test(BlockKey.from(backing))) {
+                BlockKey backingKey = BlockKey.from(backing);
+                if (!ownBlocks.test(backingKey) && (!isDisplaySpaceClear(backing) || blockedBlock.test(backingKey))) {
                     return false;
                 }
                 Block displaySpace = backing.getRelative(front);
-                if (!isDisplaySpaceClear(displaySpace)) {
+                if (!isDisplaySpaceClear(displaySpace) && !ownBlocks.test(BlockKey.from(displaySpace))) {
                     return false;
                 }
             }
@@ -213,15 +275,17 @@ public final class PlacementPreviewService {
         return true;
     }
 
-    private boolean canPlaceCanvasOnWall(Block origin, BlockFace front, BlockFace right, int width, int height) {
+    private boolean canPlaceCanvasOnWall(
+            Block origin, BlockFace front, BlockFace right, int width, int height, Predicate<BlockKey> ownBlocks) {
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) {
                 Block backing = origin.getRelative(right, x).getRelative(BlockFace.UP, y);
-                if (blockedBlock.test(BlockKey.from(backing))) {
+                BlockKey backingKey = BlockKey.from(backing);
+                if (!ownBlocks.test(backingKey) && blockedBlock.test(backingKey)) {
                     return false;
                 }
                 Block displaySpace = backing.getRelative(front);
-                if (!isDisplaySpaceClear(displaySpace)) {
+                if (!isDisplaySpaceClear(displaySpace) && !ownBlocks.test(BlockKey.from(displaySpace))) {
                     return false;
                 }
             }
@@ -248,12 +312,11 @@ public final class PlacementPreviewService {
             BlockFace right,
             BlockFace up,
             BlockFace front,
-            boolean snappedToSurface
+            double surfaceOffset
     ) {
         double edge = 0.48D;
         double thickness = 0.045D;
         double depth = 0.035D;
-        double surfaceOffset = snappedToSurface ? -0.48D : 0.0D;
         spawnLine(ownerId, displayIds, displayBlock, material, right, 0.0D, up, edge, front, surfaceOffset, 1.0D, thickness, depth);
         spawnLine(ownerId, displayIds, displayBlock, material, right, 0.0D, up, -edge, front, surfaceOffset, 1.0D, thickness, depth);
         spawnLine(ownerId, displayIds, displayBlock, material, right, edge, up, 0.0D, front, surfaceOffset, thickness, 1.0D, depth);
@@ -282,8 +345,9 @@ public final class PlacementPreviewService {
         Vector size = axisSize(right, rightSize).add(axisSize(up, upSize)).add(axisSize(front, frontSize));
         Vector translation = offset.clone().subtract(size.clone().multiply(0.5D));
 
-        BlockDisplay display = displayBlock.getWorld().spawn(location, BlockDisplay.class);
-        display.addScoreboardTag(previewTag);
+        BlockDisplay display = displayBlock.getWorld().spawn(location, BlockDisplay.class,
+                entity -> PaintTransientCleanupService.prepare(entity, previewTag));
+        displayIds.add(display.getUniqueId());
         display.setBlock(material.createBlockData());
         display.setBillboard(Display.Billboard.FIXED);
         display.setBrightness(new Display.Brightness(8, 8));
@@ -296,7 +360,6 @@ public final class PlacementPreviewService {
                 new AxisAngle4f(0.0F, 0.0F, 1.0F, 0.0F)
         ));
         showOnlyToOwner(display, ownerId);
-        displayIds.add(display.getUniqueId());
     }
 
     private void showOnlyToOwner(Entity entity, UUID ownerId) {

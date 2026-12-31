@@ -105,7 +105,7 @@ public final class PaintCommandWorkflowService {
             paintPanels.clear(playerId);
         }
         if (isPaintPanelModeActive(playerId) && paintPanelModes != null) {
-            paintPanelModes.end(player, true);
+            paintPanelModes.end(player);
         }
     }
 
@@ -252,6 +252,35 @@ public final class PaintCommandWorkflowService {
         if (manualStationWorkflow != null) {
             manualStationWorkflow.setPaletteSlot(player, stationId);
         }
+    }
+
+    public void editManualStation(Player player, String stationId) {
+        if (manualStationWorkflow != null) {
+            manualStationWorkflow.editStation(player, stationId);
+        }
+    }
+
+    public void leaveManualStationEdit(Player player) {
+        if (manualStationWorkflow != null && manualStationWorkflow.isEditingStation(player.getUniqueId())) {
+            manualStationWorkflow.endPlacement(player, false);
+        }
+    }
+
+    public boolean isAtManualStation(Player player) {
+        return manualStationWorkflow != null && manualStationWorkflow.isUsingStation(player.getUniqueId());
+    }
+
+    /** 자리에 앉아 있으면 그 자리의 갤러리와 조작판을 다시 띄운다. */
+    public boolean reshowManualStation(Player player) {
+        return manualStationWorkflow != null && manualStationWorkflow.reshowStation(player);
+    }
+
+    public boolean hasManualStation(String stationId) {
+        return manualStationWorkflow != null && manualStationWorkflow.hasStation(stationId);
+    }
+
+    public List<String> manualStationIds() {
+        return manualStationWorkflow == null ? List.of() : manualStationWorkflow.stationIds();
     }
 
     public void listManualStations(Player player) {

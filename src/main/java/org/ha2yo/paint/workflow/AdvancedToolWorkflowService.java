@@ -12,6 +12,10 @@ import org.ha2yo.paint.model.session.ShapeHold;
 import org.ha2yo.paint.model.tool.Tool;
 import org.ha2yo.paint.renderer.PixelMapRenderer;
 import org.ha2yo.paint.service.AdvancedToolSessionService;
+import org.ha2yo.paint.service.AdvancedToolSessionService.BrushCursor;
+import org.ha2yo.paint.service.BrushOutline;
+import org.ha2yo.paint.service.CanvasLookService;
+import org.ha2yo.paint.service.DrawingSessionService;
 import org.ha2yo.paint.service.CanvasLookService.LookResult;
 import org.ha2yo.paint.service.DrawingService;
 
@@ -96,8 +100,17 @@ public final class AdvancedToolWorkflowService {
         sessions.putPendingHold(playerId, tool);
     }
 
-    public void updatePreviews() {
+    private final CanvasLookService brushLook = new CanvasLookService();
+    private boolean cursorTick;
+
+    public void updatePreviews(DrawingSessionService drawingSessions) {
         updatePendingHolds();
+        cursorTick = !cursorTick;
+        if (cursorTick) {
+            for (Player player : plugin.getServer().getOnlinePlayers()) {
+                updateCursor(player);
+            }
+        }
         for (Map.Entry<UUID, ShapeHold> entry : sessions.activeHoldEntries()) {
             Player player = plugin.getServer().getPlayer(entry.getKey());
             ShapeHold hold = entry.getValue();
@@ -117,8 +130,22 @@ public final class AdvancedToolWorkflowService {
             }
 
             sessions.putActiveHold(entry.getKey(), hold.withPreviewEnd(previewEnd, nextPreviewVersion()));
+            PixelMapRenderer.PreviewOverlay before = sessions.overlay(entry.getKey());
             refreshOverlay(entry.getKey());
-            canvasMapSenderTo.send(canvas, player, true);
+            sendPreview(player, canvas, before, sessions.overlay(entry.getKey()));
+        }
+    }
+
+    /** 미리보기가 있던 칸과 새로 생긴 칸만 보낸다. */
+    private void sendPreview(Player player, PlayerCanvas canvas, PixelMapRenderer.PreviewOverlay before, PixelMapRenderer.PreviewOverlay after) {
+        if (canvas.isHiddenFor(player.getUniqueId()) || !canvas.plane().worldId().equals(player.getWorld().getUID())) {
+            return;
+        }
+        for (var tile : canvas.mapTiles()) {
+            if ((before != null && before.covers(tile.tileX(), tile.tileY()))
+                    || (after != null && after.covers(tile.tileX(), tile.tileY()))) {
+                player.sendMap(tile.mapView());
+            }
         }
     }
 
@@ -174,7 +201,60 @@ public final class AdvancedToolWorkflowService {
     }
 
     public PixelMapRenderer.PreviewOverlay overlay(Player player) {
-        return sessions.overlay(player.getUniqueId());
+        UUID id = player.getUniqueId();
+        var advanced = sessions.overlay(id);
+        BrushCursor cursor = sessions.cursor(id);
+        return advanced != null || cursor == null ? advanced : cursor.overlay();
+    }
+
+    private void updateCursor(Player player) {
+        UUID id = player.getUniqueId();
+        BrushCursor old = sessions.cursor(id);
+        PlayerCanvas canvas = canvasResolver.apply(id);
+        if (canvas == null || !canvas.isOwner(player)) {
+            if (old != null) sessions.setCursor(id, null);
+            return;
+        }
+        BrushCursor next = null;
+        if (!canvas.isHiddenFor(id) && sessions.overlay(id) == null
+                && paintToolPredicate.test(player.getInventory().getItemInMainHand())) {
+            Tool tool = selectedToolResolver.apply(player);
+            if (tool == Tool.PENCIL || tool == Tool.ERASER || tool == Tool.SPRAY) {
+                LookResult look = brushLook.lookedCanvas(player, canvas, 10.0D);
+                if (look != null) {
+                    int size = brushRadii.getOrDefault(id, defaultBrushRadius);
+                    if (old != null && old.point().equals(look.point()) && old.tool() == tool && old.size() == size) return;
+                    next = new BrushCursor(look.point(), tool, size, brushOverlay(canvas, look.point(), tool, size));
+                }
+            }
+        }
+        if (old == null && next == null) return;
+        sessions.setCursor(id, next);
+        for (var tile : canvas.mapTiles()) {
+            if ((old != null && old.overlay().covers(tile.tileX(), tile.tileY()))
+                    || (next != null && next.overlay().covers(tile.tileX(), tile.tileY()))) {
+                player.sendMap(tile.mapView());
+            }
+        }
+    }
+
+    private PixelMapRenderer.PreviewOverlay brushOverlay(PlayerCanvas canvas, PixelPoint center, Tool tool, int size) {
+        PixelCanvas image = canvas.pixelCanvas();
+        List<PixelMapRenderer.PreviewPixel> pixels = new ArrayList<>();
+        java.util.BitSet tiles = new java.util.BitSet();
+        for (PixelPoint p : BrushOutline.points(center, size, tool == Tool.SPRAY, image.width(), image.height())) {
+            Color base = image.getPixel(p.x(), p.y());
+            boolean dark = base != null && 3 * base.getRed() + 6 * base.getGreen() + base.getBlue() < 1280;
+            pixels.add(new PixelMapRenderer.PreviewPixel(p.x(), p.y(), dark ? Color.WHITE : Color.BLACK));
+            int x = image.mapMarginX() + p.x() * image.drawScale();
+            int y = image.mapMarginY() + p.y() * image.drawScale();
+            int lastX = (x + image.drawScale() - 1) / image.mapSize();
+            int lastY = (y + image.drawScale() - 1) / image.mapSize();
+            for (int row = y / image.mapSize(); row <= lastY; row++) {
+                tiles.set(row * image.blockWidth() + x / image.mapSize(), row * image.blockWidth() + lastX + 1);
+            }
+        }
+        return new PixelMapRenderer.PreviewOverlay(canvas.ownerId(), sessions.nextPreviewVersion(), pixels, tiles, image.blockWidth());
     }
 
     public void refreshOverlay(UUID playerId) {
@@ -188,7 +268,7 @@ public final class AdvancedToolWorkflowService {
 
             Color color = selectedColors.getOrDefault(playerId, Color.BLACK);
             if (hold.tool().isShapeTool()) {
-                sessions.putOverlay(playerId, new PixelMapRenderer.PreviewOverlay(
+                sessions.putOverlay(playerId, PixelMapRenderer.PreviewOverlay.sorted(
                         hold.canvasId(),
                         hold.previewVersion(),
                         drawingService.shapePixels(
@@ -199,7 +279,8 @@ public final class AdvancedToolWorkflowService {
                                         brushRadii.getOrDefault(playerId, defaultBrushRadius)
                                 ).stream()
                                 .map(point -> new PixelMapRenderer.PreviewPixel(point.x(), point.y(), color))
-                                .toList()
+                                .toList(),
+                        canvas.pixelCanvas()
                 ));
                 return;
             }
@@ -292,7 +373,9 @@ public final class AdvancedToolWorkflowService {
     }
 
     private PixelMapRenderer.PreviewOverlay selectionOverlay(SelectionRegion region, int version) {
-        return new PixelMapRenderer.PreviewOverlay(region.canvasId(), version, dottedRectanglePixels(region));
+        PlayerCanvas canvas = canvasResolver.apply(region.canvasId());
+        return canvas == null ? new PixelMapRenderer.PreviewOverlay(region.canvasId(), version, List.of())
+                : PixelMapRenderer.PreviewOverlay.sorted(region.canvasId(), version, dottedRectanglePixels(canvas, region), canvas.pixelCanvas());
     }
 
     private PixelMapRenderer.PreviewOverlay selectionMoveOverlay(ShapeHold hold, SelectionRegion selected, SelectionRegion previewRegion) {
@@ -326,12 +409,7 @@ public final class AdvancedToolWorkflowService {
         }
 
         pixels.addAll(dottedRectanglePixels(canvas, previewRegion));
-        return new PixelMapRenderer.PreviewOverlay(hold.canvasId(), hold.previewVersion(), pixels);
-    }
-
-    private List<PixelMapRenderer.PreviewPixel> dottedRectanglePixels(SelectionRegion region) {
-        PlayerCanvas canvas = canvasResolver.apply(region.canvasId());
-        return canvas == null ? List.of() : dottedRectanglePixels(canvas, region);
+        return PixelMapRenderer.PreviewOverlay.sorted(hold.canvasId(), hold.previewVersion(), pixels, canvas.pixelCanvas());
     }
 
     private List<PixelMapRenderer.PreviewPixel> dottedRectanglePixels(PlayerCanvas canvas, SelectionRegion region) {

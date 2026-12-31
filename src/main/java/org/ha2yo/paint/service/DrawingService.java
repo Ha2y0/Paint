@@ -571,7 +571,7 @@ public final class DrawingService {
     }
 
     private void sprayBrush(PlayerCanvas canvas, int brushSize, PixelPoint center, Color color) {
-        int radius = Math.max(brushSize * 3, 6);
+        int radius = BrushOutline.sprayRadius(brushSize);
         int drops = Math.max(radius * 3, 18);
 
         for (int i = 0; i < drops; i++) {

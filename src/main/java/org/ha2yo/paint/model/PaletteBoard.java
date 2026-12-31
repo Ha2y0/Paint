@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class PaletteBoard {
+    private final boolean relay;
     private final UUID ownerId;
     private final CanvasPlane plane;
     private final Set<BlockKey> blocks = new HashSet<>();
@@ -32,11 +33,24 @@ public final class PaletteBoard {
     private int version = 1;
 
     public PaletteBoard(UUID ownerId, CanvasPlane plane, Color selectedColor, int brushRadius) {
+        this(ownerId, plane, selectedColor, brushRadius, false);
+    }
+
+    public PaletteBoard(UUID ownerId, CanvasPlane plane, Color selectedColor, int brushRadius, boolean relay) {
+        this.relay = relay;
         this.ownerId = ownerId;
         this.plane = plane;
         this.brushRadius = brushRadius;
         setSelectedColor(selectedColor);
     }
+
+    public boolean relay() { return relay; }
+    public int columns() { return relay ? 6 : 4; }
+    public int rows() { return relay ? 3 : 2; }
+    public boolean visibleTo(Player viewer) { return !relay || isOwner(viewer); }
+
+    // Both the renderer and click path use the same original 512 x 256 controls.
+    public int logicalPixel(int physical) { return relay ? physical * 2 / 3 : physical; }
 
     public boolean isOwner(Player player) {
         return ownerId.equals(player.getUniqueId());

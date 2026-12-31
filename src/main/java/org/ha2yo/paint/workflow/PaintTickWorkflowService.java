@@ -140,7 +140,7 @@ public final class PaintTickWorkflowService {
 
     private void updateAdvancedPreviews() {
         if (advancedToolWorkflow != null) {
-            advancedToolWorkflow.updatePreviews();
+            advancedToolWorkflow.updatePreviews(drawingSessions);
         }
     }
 }

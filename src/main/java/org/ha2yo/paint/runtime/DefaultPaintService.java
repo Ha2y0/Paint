@@ -23,6 +23,10 @@ import org.ha2yo.paint.workflow.PaintControllerFeatureService;
 import java.awt.Color;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -193,6 +197,65 @@ public final class DefaultPaintService implements PaintService {
 
     @Override
     public Optional<PaintArtwork> saveCanvas(UUID ownerId, String title) {
+        return saveCanvas(ownerId, title, null);
+    }
+
+    // Optional extension for round-based games. Keep the published PaintService interface unchanged.
+    public CompletableFuture<Map<UUID, PaintArtwork>> saveRoundCanvasesAsync(List<UUID> owners, String title) {
+        var storage = artworkStorage.get();
+        if (!storage.supportsOwnerUpdates()) {
+            return CompletableFuture.completedFuture(saveRoundCanvases(owners, title));
+        }
+        var entries = new ArrayList<ArtworkStorageService.RoundEntry>();
+        var features = featureService.get();
+        for (UUID owner : new LinkedHashSet<>(owners)) {
+            try {
+                var player = Bukkit.getPlayer(owner);
+                if (player == null) continue;
+                var canvas = features.playerCanvas(owner).orElse(null);
+                if (canvas == null) continue;
+                var pixels = canvas.pixelCanvas();
+                if (!pixels.hasPaintedPixels()) continue;
+                var snapshot = new SnapshotCanvas(owner, pixels.width(), pixels.height(), pixels.snapshot());
+                entries.add(new ArtworkStorageService.RoundEntry(owner, player.getName(), snapshot, title, pixels.layerSnapshot()));
+            } catch (RuntimeException e) {
+                Bukkit.getLogger().log(java.util.logging.Level.WARNING, "Paint snapshot failed for " + owner, e);
+            }
+        }
+        if (entries.isEmpty()) return CompletableFuture.completedFuture(Map.of());
+        var result = new CompletableFuture<Map<UUID, PaintArtwork>>();
+        var plugin = org.bukkit.plugin.java.JavaPlugin.getProvidingPlugin(DefaultPaintService.class);
+        var write = storage.startRoundWrite(entries);
+        Bukkit.getScheduler().runTaskTimer(plugin, task -> {
+            if (!write.isDone()) return;
+            task.cancel();
+            try {
+                storage.publishCompletedRound(write);
+                Map<UUID, PaintArtwork> saved = new LinkedHashMap<>();
+                for (var art : write.join()) saved.put(art.ownerId(), toApi(art));
+                result.complete(saved);
+            } catch (RuntimeException e) {
+                result.completeExceptionally(e);
+            }
+        }, 1L, 1L);
+        return result;
+    }
+
+    public Map<UUID, PaintArtwork> saveRoundCanvases(List<UUID> owners, String title) {
+        var storage = artworkStorage.get();
+        boolean incremental = storage.supportsOwnerUpdates();
+        Map<UUID, PaintArtwork> saved = new LinkedHashMap<>();
+        for (UUID owner : new LinkedHashSet<>(owners)) {
+            try {
+                saveCanvas(owner, title, incremental ? storage : null).ifPresent(art -> saved.put(owner, art));
+            } catch (RuntimeException e) {
+                Bukkit.getLogger().log(java.util.logging.Level.WARNING, "Paint round entry failed for " + owner, e);
+            }
+        }
+        return saved;
+    }
+
+    private Optional<PaintArtwork> saveCanvas(UUID ownerId, String title, ArtworkStorageService roundStorage) {
         Player player = Bukkit.getPlayer(ownerId);
         if (player == null) {
             return Optional.empty();
@@ -203,8 +266,12 @@ public final class DefaultPaintService implements PaintService {
             return Optional.empty();
         }
         try {
-            return Optional.of(toApi(artworkStorage.get().save(player, canvas.get(), title, playerCanvas.get().pixelCanvas().layerSnapshot())));
+            var layers = playerCanvas.get().pixelCanvas().layerSnapshot();
+            return Optional.of(toApi(roundStorage == null
+                    ? artworkStorage.get().save(player, canvas.get(), title, layers)
+                    : roundStorage.saveRoundEntry(ownerId, player.getName(), canvas.get(), title, layers)));
         } catch (IOException e) {
+            if (roundStorage != null) Bukkit.getLogger().log(java.util.logging.Level.WARNING, "Paint round save failed for " + ownerId, e);
             return Optional.empty();
         }
     }
@@ -318,8 +385,39 @@ public final class DefaultPaintService implements PaintService {
     }
 
     @Override
+    public void takeTools(Player player) {
+        inventoryToolWorkflow.get().restoreInventory(player);
+    }
+
+    @Override
     public void giveTools(Player player) {
         inventoryToolWorkflow.get().giveTools(player);
+    }
+
+    private org.ha2yo.paint.service.HandPaletteService handPalettes;
+
+    public void handPalettes(org.ha2yo.paint.service.HandPaletteService service) {
+        handPalettes = service;
+    }
+
+    @Override
+    public org.ha2yo.paint.api.PaintPaletteMode paletteMode(UUID playerId) {
+        return handPalettes.mode(playerId);
+    }
+
+    @Override
+    public boolean setPaletteMode(UUID playerId, org.ha2yo.paint.api.PaintPaletteMode mode) {
+        return handPalettes.mode(playerId, mode);
+    }
+
+    @Override
+    public org.ha2yo.paint.api.PaintHandPalette handPalette(Player player, org.ha2yo.paint.api.PaintHandPalette.Extra extra) {
+        return handPalettes.game(player, extra);
+    }
+
+    @Override
+    public void releaseHandPalette(UUID playerId) {
+        handPalettes.release(playerId);
     }
 
     @Override

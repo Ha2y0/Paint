@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 public final class LayerPanelService {
@@ -74,17 +75,42 @@ public final class LayerPanelService {
     private final String displayTag;
     private final long opacityInteractionLockMillis;
     private final PlaneHitResolver planeHitResolver;
+    private final LayerBoardService boards;
     private final Map<UUID, Long> opacityInteractionLocks = new HashMap<>();
     private final Map<UUID, List<UUID>> displayIdsByOwner = new HashMap<>();
 
-    public LayerPanelService(Paint plugin, String displayTag, long opacityInteractionLockMillis, PlaneHitResolver planeHitResolver) {
+    public LayerPanelService(
+            Paint plugin,
+            String displayTag,
+            long opacityInteractionLockMillis,
+            PlaneHitResolver planeHitResolver,
+            int mapSize,
+            java.awt.Color backgroundColor,
+            BooleanSupplier shaderRgbEnabled,
+            ReusableMapPoolService reusableMaps
+    ) {
         this.plugin = plugin;
         this.displayTag = displayTag;
         this.opacityInteractionLockMillis = opacityInteractionLockMillis;
         this.planeHitResolver = planeHitResolver;
+        this.boards = new LayerBoardService(plugin, displayTag, mapSize, backgroundColor, shaderRgbEnabled, reusableMaps, this::makeEntityVisibleToEditors);
+    }
+
+    /** 떠 있는 판만 새로 고른 모양으로 다시 그린다. */
+    public void redraw(PlayerCanvas canvas) {
+        if (canvas != null && displayIdsByOwner.containsKey(canvas.ownerId())) {
+            update(canvas);
+        }
     }
 
     public void update(PlayerCanvas canvas) {
+        if (!LegacyLook.LAYER.on(plugin, canvas.ownerId())) {
+            if (!boards.has(canvas.ownerId())) {
+                remove(canvas.ownerId());
+            }
+            displayIdsByOwner.put(canvas.ownerId(), boards.update(canvas));
+            return;
+        }
         remove(canvas.ownerId());
         if (!enabled()) {
             canvas.setLayerPanelOpen(false);
@@ -100,18 +126,23 @@ public final class LayerPanelService {
         double panelMinU = panelMinU(canvas);
         double panelTopV = panelTopV(canvas);
         List<UUID> displayIds = new ArrayList<>();
-        if (!canvas.layerPanelOpen()) {
-            displayIds.add(spawnBlock(world, canvas, panelMinU, panelTopV - CLOSED_HEIGHT / 2.0D, CLOSED_WIDTH, CLOSED_HEIGHT, CLOSED_BUTTON_MATERIAL, BUTTON_DEPTH).getUniqueId());
-            displayIds.add(spawnText(world, canvas, panelMinU + CLOSED_WIDTH / 2.0D, panelTopV - CLOSED_HEIGHT / 2.0D,
-                    ChatColor.WHITE + "" + ChatColor.BOLD + "LAYERS", 1.20F, TextDisplay.TextAlignment.CENTER, org.bukkit.Color.fromARGB(0, 0, 0, 0)).getUniqueId());
-        } else {
-            spawnOpenPanel(world, canvas, panelMinU, panelTopV, displayIds);
+        try {
+            if (!canvas.layerPanelOpen()) {
+                displayIds.add(spawnBlock(world, canvas, panelMinU, panelTopV - CLOSED_HEIGHT / 2.0D, CLOSED_WIDTH, CLOSED_HEIGHT, CLOSED_BUTTON_MATERIAL, BUTTON_DEPTH).getUniqueId());
+                displayIds.add(spawnText(world, canvas, panelMinU + CLOSED_WIDTH / 2.0D, panelTopV - CLOSED_HEIGHT / 2.0D,
+                        ChatColor.WHITE + "" + ChatColor.BOLD + "LAYERS", 1.20F, TextDisplay.TextAlignment.CENTER, org.bukkit.Color.fromARGB(0, 0, 0, 0)).getUniqueId());
+            } else {
+                spawnOpenPanel(world, canvas, panelMinU, panelTopV, displayIds);
+            }
+        } catch (RuntimeException failure) {
+            displayIds.forEach(this::removeDisplayEntity);
+            throw failure;
         }
-
         displayIdsByOwner.put(canvas.ownerId(), displayIds);
     }
 
     public void remove(UUID ownerId) {
+        boards.remove(ownerId);
         List<UUID> displayIds = displayIdsByOwner.remove(ownerId);
         if (displayIds != null) {
             displayIds.forEach(this::removeDisplayEntity);
@@ -119,6 +150,7 @@ public final class LayerPanelService {
     }
 
     public void clearAll() {
+        boards.clearAll();
         for (List<UUID> displayIds : displayIdsByOwner.values()) {
             displayIds.forEach(this::removeDisplayEntity);
         }
@@ -179,6 +211,9 @@ public final class LayerPanelService {
         LayerPlaneHit hit = planeHitResolver.hit(player, canvas);
         if (hit == null) {
             return null;
+        }
+        if (boards.has(canvas.ownerId())) {
+            return boards.looked(player, canvas, hit, hasOpacityInteractionLock(player));
         }
 
         double u = hit.u();
@@ -345,19 +380,20 @@ public final class LayerPanelService {
 
     private TextDisplay spawnTextAtDepth(World world, PlayerCanvas canvas, double rightOffset, double yOffset, String text, float scale,
                                          TextDisplay.TextAlignment alignment, org.bukkit.Color background, double depth) {
-        TextDisplay display = world.spawn(location(canvas, rightOffset, yOffset + scale * TEXT_Y_OFFSET_PER_SCALE, depth), TextDisplay.class);
+        TextDisplay display = world.spawn(location(canvas, rightOffset, yOffset + scale * TEXT_Y_OFFSET_PER_SCALE, depth), TextDisplay.class,
+                entity -> PaintTransientCleanupService.prepare(entity, displayTag));
         display.setText(text);
         configureTextDisplay(display, scale, alignment, DISPLAY_BRIGHTNESS);
         display.setDefaultBackground(false);
         display.setBackgroundColor(background);
-        display.addScoreboardTag(displayTag);
         makeEntityVisibleToEditors(display, canvas);
         return display;
     }
 
     private BlockDisplay spawnBlock(World world, PlayerCanvas canvas, double leftOffset, double centerYOffset, double width,
                                     double height, Material material, double depth) {
-        BlockDisplay display = world.spawn(location(canvas, leftOffset + width / 2.0D, centerYOffset, depth), BlockDisplay.class);
+        BlockDisplay display = world.spawn(location(canvas, leftOffset + width / 2.0D, centerYOffset, depth), BlockDisplay.class,
+                entity -> PaintTransientCleanupService.prepare(entity, displayTag));
         display.setBlock(material.createBlockData());
         display.setBillboard(Display.Billboard.FIXED);
         display.setBrightness(DISPLAY_BRIGHTNESS);
@@ -369,7 +405,6 @@ public final class LayerPanelService {
                 new Vector3f((float) width, (float) height, (float) BLOCK_DEPTH),
                 new AxisAngle4f(0.0F, 0.0F, 1.0F, 0.0F)
         ));
-        display.addScoreboardTag(displayTag);
         makeEntityVisibleToEditors(display, canvas);
         return display;
     }
@@ -497,6 +532,7 @@ public final class LayerPanelService {
     public enum LayerControlAction {
         TOGGLE_PANEL,
         ADD_LAYER,
+        ADD_LAYER_ABOVE,
         DELETE_LAYER,
         SELECT_LAYER,
         TOGGLE_LAYER_SETTINGS,

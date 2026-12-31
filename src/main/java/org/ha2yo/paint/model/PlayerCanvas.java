@@ -134,4 +134,9 @@ public final class PlayerCanvas {
     public void resetSentTileVersions() {
         sentTileVersionsByPlayer.clear();
     }
+
+    public void forgetViewer(UUID viewerId) {
+        sentTileVersionsByPlayer.remove(viewerId);
+        hiddenViewerIds.remove(viewerId);
+    }
 }

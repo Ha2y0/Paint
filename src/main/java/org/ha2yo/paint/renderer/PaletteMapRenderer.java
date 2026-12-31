@@ -127,6 +127,7 @@ public final class PaletteMapRenderer extends MapRenderer {
     @Override
     public void render(MapView map, MapCanvas mapCanvas, Player player) {
         int renderedVersion = renderedVersions.getOrDefault(player.getUniqueId(), -1);
+        if (!board.visibleTo(player)) return;
         boolean shaderRgb = shaderRgbSupplier.getAsBoolean();
         boolean renderedShaderRgb = renderedShaderRgbStates.getOrDefault(player.getUniqueId(), false);
         if (renderedVersion == board.version() && renderedShaderRgb == shaderRgb) {
@@ -139,8 +140,8 @@ public final class PaletteMapRenderer extends MapRenderer {
             Color[] colors = new Color[MAP_SIZE * MAP_SIZE];
             for (int y = 0; y < MAP_SIZE; y++) {
                 for (int x = 0; x < MAP_SIZE; x++) {
-                    int panelX = panelOffsetX + x;
-                    int panelY = panelOffsetY + y;
+                    int panelX = board.logicalPixel(panelOffsetX + x);
+                    int panelY = board.logicalPixel(panelOffsetY + y);
                     colors[y * MAP_SIZE + x] = palettePixelColor(board, panelX, panelY, true);
                 }
             }
@@ -149,8 +150,8 @@ public final class PaletteMapRenderer extends MapRenderer {
             byte[] indexes = new byte[MAP_SIZE * MAP_SIZE];
             for (int y = 0; y < MAP_SIZE; y++) {
                 for (int x = 0; x < MAP_SIZE; x++) {
-                    int panelX = panelOffsetX + x;
-                    int panelY = panelOffsetY + y;
+                    int panelX = board.logicalPixel(panelOffsetX + x);
+                    int panelY = board.logicalPixel(panelOffsetY + y);
                     indexes[y * MAP_SIZE + x] = palettePixelColorIndex(board, panelX, panelY);
                 }
             }

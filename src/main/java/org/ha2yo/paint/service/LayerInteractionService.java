@@ -46,8 +46,9 @@ public final class LayerInteractionService {
         }
 
         PixelCanvas pixelCanvas = canvas.pixelCanvas();
-        if (look.action() == LayerControlAction.ADD_LAYER) {
-            if (applyUndoableLayerChange(canvas, pixelCanvas::addLayer)) {
+        if (look.action() == LayerControlAction.ADD_LAYER || look.action() == LayerControlAction.ADD_LAYER_ABOVE) {
+            if (applyUndoableLayerChange(canvas, look.action() == LayerControlAction.ADD_LAYER_ABOVE
+                    ? pixelCanvas::addLayerAboveActive : pixelCanvas::addLayer)) {
                 canvas.setLayerSettingsIndex(-1);
                 canvas.resetSentTileVersions();
                 mapSender.accept(canvas);

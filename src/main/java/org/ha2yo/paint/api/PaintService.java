@@ -84,4 +84,17 @@ public interface PaintService {
     List<PaintExhibit> exhibits();
 
     void giveTools(Player player);
+
+    /** 도구를 거두고 맡아 둔 핫바를 돌려준다. 맡은 것이 없으면 아무것도 하지 않는다. */
+    void takeTools(Player player);
+
+    PaintPaletteMode paletteMode(UUID playerId);
+
+    /** 게임이 손 팔레트를 맡고 있으면 바꾸지 않고 false. */
+    boolean setPaletteMode(UUID playerId, PaintPaletteMode mode);
+
+    /** 게임이 이 플레이어의 손 팔레트를 맡는다. 게임이 tick을 부른다. extra는 null이어도 된다. */
+    PaintHandPalette handPalette(Player player, PaintHandPalette.Extra extra);
+
+    void releaseHandPalette(UUID playerId);
 }

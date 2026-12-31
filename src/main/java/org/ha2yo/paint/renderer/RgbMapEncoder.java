@@ -2,7 +2,7 @@ package org.ha2yo.paint.renderer;
 
 import java.awt.Color;
 
-final class RgbMapEncoder {
+public final class RgbMapEncoder {
     private static final int RGB_BLOCK_SIZE = 2;
     private static final int MAP_COLOR_OFFSET = 4;
     private static final Color[] SIGNATURE_COLORS = {
@@ -42,7 +42,7 @@ final class RgbMapEncoder {
         }
     }
 
-    static void writePixel(byte[] indexes, int width, int height, int x, int y, Color color) {
+    public static void writePixel(byte[] indexes, int width, int height, int x, int y, Color color) {
         int blockX = x - Math.floorMod(x, RGB_BLOCK_SIZE);
         int blockY = y - Math.floorMod(y, RGB_BLOCK_SIZE);
         int red = color.getRed();

@@ -7,16 +7,20 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Vector;
 import org.ha2yo.paint.Paint;
-import org.ha2yo.paint.manager.InventorySnapshot;
+import org.ha2yo.paint.api.PaintPaletteMode;
+import org.ha2yo.paint.service.InventoryVault;
 import org.ha2yo.paint.mode.PlayerModeStore;
+import org.ha2yo.paint.model.BlockKey;
 import org.ha2yo.paint.model.PaintArtwork;
 import org.ha2yo.paint.model.PixelCanvas;
 import org.ha2yo.paint.model.PlayerCanvas;
@@ -37,8 +41,10 @@ import org.ha2yo.paint.service.PlacementPreviewService;
 
 import java.awt.Color;
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -54,9 +60,12 @@ import static org.ha2yo.paint.renderer.PaletteMapRenderer.PALETTE_BLOCK_WIDTH;
 
 public final class ManualStationWorkflowService {
     private static final double MANUAL_GALLERY_CENTER_OFFSET = 2.5D;
-    private static final int MANUAL_GALLERY_BLOCK_WIDTH = 6;
-    private static final int MANUAL_GALLERY_BLOCK_HEIGHT = 6;
+    static final int MANUAL_GALLERY_BLOCK_WIDTH = 6;
+    static final int MANUAL_GALLERY_BLOCK_HEIGHT = 6;
     private static final long PLACEMENT_ARM_DELAY_MILLIS = 200L;
+    private static final double PREVIEW_SURFACE_OFFSET = -0.48D;
+    // 편집 중에는 이미 놓인 캔버스 액자 앞에 그려야 미리보기가 가려지지 않는다.
+    private static final double EDIT_PREVIEW_SURFACE_OFFSET = -0.40D;
 
     private final Paint plugin;
     private final PlayerModeStore<ManualStationPlacementSession> placementSessions = new PlayerModeStore<>();
@@ -87,6 +96,8 @@ public final class ManualStationWorkflowService {
     private final Color backgroundColor;
     private final IntUnaryOperator blockSizeClamp;
     private final Set<UUID> pendingControlRemoveConfirms = new HashSet<>();
+    private final Map<BlockKey, BlockData> replacedBlocks = new HashMap<>();
+    private final StationEditWorkflowService edits;
 
     public ManualStationWorkflowService(
             Paint plugin,
@@ -144,6 +155,34 @@ public final class ManualStationWorkflowService {
         this.drawScale = drawScale;
         this.backgroundColor = backgroundColor;
         this.blockSizeClamp = blockSizeClamp;
+        this.edits = new StationEditWorkflowService(plugin, this, stations, placementPreviews, blockSizeClamp);
+    }
+
+    public void editStation(Player player, String stationId) {
+        edits.enter(player, stationId);
+    }
+
+    public boolean isEditingStation(UUID playerId) {
+        return edits.isEditing(playerId);
+    }
+
+    public boolean hasStation(String stationId) {
+        return stations.station(stationId).isPresent();
+    }
+
+    public List<String> stationIds() {
+        return stations.stations().stream().map(ManualStation::id).toList();
+    }
+
+    public boolean handleEditSlotChange(PlayerItemHeldEvent event) {
+        Player player = event.getPlayer();
+        if (!edits.isEditing(player.getUniqueId())) {
+            return false;
+        }
+        if (edits.onSlotChange(player, event.getPreviousSlot(), event.getNewSlot())) {
+            event.setCancelled(true);
+        }
+        return true;
     }
 
     public void loadAndSpawn() {
@@ -333,10 +372,14 @@ public final class ManualStationWorkflowService {
     }
 
     public boolean isPlacementActive(UUID playerId) {
-        return placementSessions.contains(playerId);
+        return placementSessions.contains(playerId) || edits.isEditing(playerId);
     }
 
     public boolean handlePlacementInteract(Player player, Action action) {
+        if (edits.isEditing(player.getUniqueId())) {
+            edits.onClick(player, action);
+            return true;
+        }
         ManualStationPlacementSession session = placementSessions.get(player.getUniqueId());
         if (session == null) {
             return false;
@@ -356,6 +399,9 @@ public final class ManualStationWorkflowService {
     }
 
     public boolean handlePlacementSwing(Player player) {
+        if (edits.isEditing(player.getUniqueId())) {
+            return true;
+        }
         ManualStationPlacementSession session = placementSessions.get(player.getUniqueId());
         if (session == null) {
             return false;
@@ -368,6 +414,7 @@ public final class ManualStationWorkflowService {
     }
 
     public void updatePlacementPreviews() {
+        edits.tick();
         if (placementSessions.isEmpty()) {
             return;
         }
@@ -385,17 +432,25 @@ public final class ManualStationWorkflowService {
         for (ManualStationPlacementSession session : placementSessions.sessions()) {
             removePlacementDisplays(session);
         }
+        edits.clearAll();
         placementSessions.clearSessions();
-        placementSessions.clearInventories();
     }
 
     public void endPlacement(Player player, boolean sendCancelMessage) {
+        if (edits.isEditing(player.getUniqueId())) {
+            // 좌클릭 취소는 편집 모드에서 쓰지 않는다. 나가는 것은 9번 칸으로만 한다.
+            if (!sendCancelMessage) {
+                edits.leave(player);
+            }
+            return;
+        }
         if (finishPlacement(player) && sendCancelMessage) {
             player.sendMessage(ChatColor.YELLOW + "수동 자리 위치 저장을 취소했습니다.");
         }
     }
 
     private void startPlacement(Player player, ManualStationPlacementSession session, String message) {
+        endOtherModes(player);
         endPlacement(player, false);
         placementSessions.put(player.getUniqueId(), session);
         givePlacementTool(player);
@@ -404,7 +459,11 @@ public final class ManualStationWorkflowService {
     }
 
     public void ensurePlacementTool(Player player) {
-        if (!placementSessions.contains(player.getUniqueId())) {
+        if (edits.isEditing(player.getUniqueId())) {
+            edits.giveTools(player);
+            return;
+        }
+        if (!vault().holds(player.getUniqueId(), InventoryVault.Layer.STATION_PLACEMENT)) {
             return;
         }
         player.getInventory().setItem(toolSlot, placementTool());
@@ -428,34 +487,14 @@ public final class ManualStationWorkflowService {
         }
 
         try {
+            ManualStation station = savePart(session, candidate);
             if (session.type() == PlacementType.CANVAS) {
-                StationCanvasSlot slot = StationCanvasSlot.from(
-                        candidate.origin().getLocation(),
-                        candidate.facing(),
-                        candidate.right(),
-                        session.width(),
-                        session.height()
-                );
-                ManualStation station = stations.putCanvas(session.stationId(), slot);
-                spawnBlankCanvas(station);
                 player.sendMessage(ChatColor.GREEN + "수동 캔버스 위치를 저장했습니다. " + ChatColor.WHITE + station.id());
             } else if (session.type() == PlacementType.GALLERY) {
-                ManualStation station = stations.putGallery(session.stationId(), session.panelSlot());
                 player.sendMessage(ChatColor.GREEN + "수동 갤러리 위치를 저장했습니다. " + ChatColor.WHITE + station.id());
             } else if (session.type() == PlacementType.CONTROL) {
-                ManualStation station = stations.putControl(session.stationId(), session.panelSlot());
                 player.sendMessage(ChatColor.GREEN + "수동 조작판 위치를 저장했습니다. " + ChatColor.WHITE + station.id());
             } else {
-                StationPaletteSlot slot = new StationPaletteSlot(
-                        candidate.world().getUID(),
-                        candidate.origin().getX(),
-                        candidate.origin().getY(),
-                        candidate.origin().getZ(),
-                        candidate.facing(),
-                        candidate.right(),
-                        candidate.snappedToSurface()
-                );
-                ManualStation station = stations.putPalette(session.stationId(), slot);
                 player.sendMessage(ChatColor.GREEN + "수동 팔레트 위치를 저장했습니다. " + ChatColor.WHITE + station.id());
             }
             finishPlacement(player);
@@ -465,28 +504,139 @@ public final class ManualStationWorkflowService {
         return true;
     }
 
+    private ManualStation savePart(ManualStationPlacementSession session, ArtworkPlacementCandidate candidate) throws IOException {
+        return switch (session.type()) {
+            case CANVAS -> {
+                ManualStation station = stations.putCanvas(session.stationId(), StationCanvasSlot.from(
+                        candidate.origin().getLocation(),
+                        candidate.facing(),
+                        candidate.right(),
+                        session.width(),
+                        session.height()
+                ));
+                removeBlankCanvas(station.id());
+                rememberReplacedBlocks(station.canvas());
+                spawnBlankCanvas(station);
+                yield station;
+            }
+            case GALLERY -> stations.putGallery(session.stationId(), session.panelSlot());
+            case CONTROL -> stations.putControl(session.stationId(), session.panelSlot());
+            case PALETTE -> stations.putPalette(session.stationId(), new StationPaletteSlot(
+                    candidate.world().getUID(),
+                    candidate.origin().getX(),
+                    candidate.origin().getY(),
+                    candidate.origin().getZ(),
+                    candidate.facing(),
+                    candidate.right(),
+                    candidate.snappedToSurface()
+            ));
+        };
+    }
+
+    /** 빈 캔버스를 걷고, 이번에 켜진 동안 캔버스로 바뀐 블록은 원래 블록으로 되돌린다. */
+    private void removeBlankCanvas(String stationId) {
+        PlayerCanvas removed = canvasLifecycle.remove(stations.blankOwnerId(stationId), true);
+        if (removed == null) {
+            return;
+        }
+        for (BlockKey key : removed.blocks()) {
+            BlockData original = replacedBlocks.remove(key);
+            World world = original == null ? null : plugin.getServer().getWorld(key.worldId());
+            if (world == null) {
+                continue;
+            }
+            Block block = world.getBlockAt(key.x(), key.y(), key.z());
+            if (block.getType().isAir() || block.getType() == Material.BLACK_CONCRETE) {
+                block.setBlockData(original, false);
+            }
+        }
+    }
+
+    private void rememberReplacedBlocks(StationCanvasSlot slot) {
+        Location origin = stations.canvasLocation(slot);
+        if (origin == null) {
+            return;
+        }
+        for (int y = 0; y < slot.height(); y++) {
+            for (int x = 0; x < slot.width(); x++) {
+                Block block = origin.getBlock().getRelative(slot.right(), x).getRelative(BlockFace.UP, y);
+                replacedBlocks.put(BlockKey.from(block), block.getBlockData());
+            }
+        }
+    }
+
+    void showEditPreview(
+            Player player,
+            PlacementType type,
+            String stationId,
+            int canvasWidth,
+            int canvasHeight,
+            StationPanelSlot.Layout layout
+    ) {
+        clearEditPreview(player);
+        boolean vertical = layout == StationPanelSlot.Layout.VERTICAL;
+        int width = switch (type) {
+            case CANVAS -> canvasWidth;
+            case GALLERY -> MANUAL_GALLERY_BLOCK_WIDTH;
+            case CONTROL -> vertical ? 1 : 3;
+            case PALETTE -> PALETTE_BLOCK_WIDTH;
+        };
+        int height = switch (type) {
+            case CANVAS -> canvasHeight;
+            case GALLERY -> MANUAL_GALLERY_BLOCK_HEIGHT;
+            case CONTROL -> vertical ? 3 : 1;
+            case PALETTE -> PALETTE_BLOCK_HEIGHT;
+        };
+        placementSessions.put(player.getUniqueId(), new ManualStationPlacementSession(
+                type, stationId, width, height, layout, List.of(), null, null, System.currentTimeMillis()));
+        updatePlacementPreview(player);
+    }
+
+    void clearEditPreview(Player player) {
+        removePlacementDisplays(placementSessions.remove(player.getUniqueId()));
+    }
+
+    boolean placeEditPart(Player player) {
+        updatePlacementPreview(player);
+        ManualStationPlacementSession session = placementSessions.get(player.getUniqueId());
+        ArtworkPlacementCandidate candidate = session == null ? null : session.lastCandidate();
+        if (candidate == null || !candidate.valid()) {
+            player.sendMessage(ChatColor.RED + "여기에는 놓을 수 없습니다.");
+            return false;
+        }
+        try {
+            savePart(session, candidate);
+            return true;
+        } catch (IOException e) {
+            plugin.getLogger().warning("Could not save manual station " + session.stationId() + ": " + e.getMessage());
+            player.sendMessage(ChatColor.RED + "수동 자리 위치 저장에 실패했습니다.");
+            return false;
+        }
+    }
+
+    BlockFace rightOf(BlockFace facing) {
+        return paintWindows.rightOf(facing);
+    }
+
     private void givePlacementTool(Player player) {
-        placementSessions.captureInventoryIfAbsent(player);
-        clearInventory(player);
+        vault().take(player, InventoryVault.Layer.STATION_PLACEMENT);
         ensurePlacementTool(player);
     }
 
-    private void clearInventory(Player player) {
-        player.getInventory().clear();
-        player.getInventory().setArmorContents(new ItemStack[4]);
-        player.getInventory().setExtraContents(new ItemStack[player.getInventory().getExtraContents().length]);
-        player.setItemOnCursor(null);
+    InventoryVault vault() {
+        return plugin.application().runtime().panel().inventoryVault;
+    }
+
+    /** 놓기나 전시 제거를 하던 중이면 끝낸다. */
+    void endOtherModes(Player player) {
+        plugin.application().runtime().panel().inventoryToolWorkflow.endPlacementModes(player);
     }
 
     private boolean finishPlacement(Player player) {
         UUID playerId = player.getUniqueId();
         ManualStationPlacementSession session = placementSessions.remove(playerId);
         removePlacementDisplays(session);
-        InventorySnapshot snapshot = placementSessions.removeInventory(playerId);
-        if (snapshot != null) {
-            snapshot.restore(player);
-            player.updateInventory();
-        }
+        vault().giveBack(player, InventoryVault.Layer.STATION_PLACEMENT);
         return session != null;
     }
 
@@ -518,7 +668,8 @@ public final class ManualStationWorkflowService {
         PlacementPreviewService previews = placementPreviews.get();
         List<UUID> displayIds = placement == null || previews == null
                 ? List.of()
-                : previews.spawnDisplays(playerId, placement, session.width(), session.height());
+                : previews.spawnDisplays(playerId, placement, session.width(), session.height(),
+                        edits.isEditing(playerId) ? EDIT_PREVIEW_SURFACE_OFFSET : PREVIEW_SURFACE_OFFSET);
         placementSessions.put(playerId, session.withPreview(displayIds, placement, panelSlot));
     }
 
@@ -536,8 +687,14 @@ public final class ManualStationWorkflowService {
         if (previews == null) {
             return null;
         }
-        ArtworkPlacementCandidate candidate = previews.canvasCandidate(player, session.width(), session.height(), 10);
+        ArtworkPlacementCandidate candidate = previews.canvasCandidate(
+                player, session.width(), session.height(), 10, ownBlankBlocks(session.stationId())::contains);
         return new CandidateWithPanel(candidate, null);
+    }
+
+    private Set<BlockKey> ownBlankBlocks(String stationId) {
+        PlayerCanvas blank = canvasLifecycle.canvas(stations.blankOwnerId(stationId));
+        return blank == null ? Set.of() : new HashSet<>(blank.blocks());
     }
 
     private CandidateWithPanel galleryPlacementCandidate(Player player) {
@@ -590,11 +747,16 @@ public final class ManualStationWorkflowService {
         Location anchor = new Location(player.getWorld(), center.getX(), center.getY(), center.getZ());
         anchor.setYaw(player.getLocation().getYaw());
         anchor.setPitch(0.0F);
+        // 조작판은 저장된 점을 가운데로 세 칸이 선다. 미리보기도 같은 자리에서 시작한다.
+        BlockFace right = paintWindows.rightOf(facing);
+        Block previewOrigin = layout == StationPanelSlot.Layout.VERTICAL
+                ? hit.getHitBlock().getRelative(BlockFace.DOWN)
+                : hit.getHitBlock().getRelative(right.getOppositeFace());
         ArtworkPlacementCandidate candidate = new ArtworkPlacementCandidate(
                 player.getWorld(),
-                hit.getHitBlock(),
+                previewOrigin,
                 facing,
-                paintWindows.rightOf(facing),
+                right,
                 BlockFace.UP,
                 true,
                 true
@@ -605,7 +767,6 @@ public final class ManualStationWorkflowService {
     private boolean removePlacementSession(UUID playerId) {
         ManualStationPlacementSession session = placementSessions.remove(playerId);
         removePlacementDisplays(session);
-        placementSessions.removeInventory(playerId);
         return session != null;
     }
 
@@ -619,7 +780,7 @@ public final class ManualStationWorkflowService {
         }
     }
 
-    private boolean isStationInUse(Player player, String stationId) {
+    boolean isStationInUse(Player player, String stationId) {
         Optional<ManualStation> station = stations.station(stationId);
         if (station.isEmpty() || !station.get().occupied()) {
             return false;
@@ -646,11 +807,12 @@ public final class ManualStationWorkflowService {
     public void removeStation(Player player, String stationId) {
         stations.station(stationId).ifPresent(station -> {
             if (station.canvas() != null) {
-                canvasLifecycle.remove(stations.blankOwnerId(station.id()), false);
+                removeBlankCanvas(station.id());
             }
         });
         try {
             if (stations.remove(stationId)) {
+                edits.onStationRemoved(stationId);
                 player.sendMessage(ChatColor.YELLOW + "수동 자리를 삭제했습니다. " + stationId);
             } else {
                 player.sendMessage(ChatColor.RED + "해당 수동 자리가 없습니다. " + stationId);
@@ -660,9 +822,31 @@ public final class ManualStationWorkflowService {
         }
     }
 
+    /** 손 팔레트를 쓰는 사람에게는 자리의 판을 세우지 않는다. */
+    private boolean usesBoard(Player player) {
+        return plugin.paintService().paletteMode(player.getUniqueId()) == PaintPaletteMode.BOARD;
+    }
+
+    /** 자리에 앉은 채로 팔레트 모드를 바꿨을 때 지정된 판을 세우거나 치운다. */
+    public void onPaletteModeChanged(Player player) {
+        ManualStation station = stations.occupiedBy(player.getUniqueId()).orElse(null);
+        if (station == null || paletteWorkflow == null) {
+            return;
+        }
+        paletteWorkflow.removeBoard(player.getUniqueId());
+        ArtworkPlacementCandidate candidate = stationPaletteCandidate(station.palette());
+        if (usesBoard(player) && (candidate == null || !paletteWorkflow.openBoardAt(player, candidate))) {
+            player.sendMessage(ChatColor.RED + "지정된 위치에 수동 팔레트를 열 수 없습니다.");
+        }
+    }
+
     private void startStation(Player player, ManualStation station) {
         if (!station.ready()) {
             player.sendMessage(ChatColor.RED + "이 자리는 캔버스, 갤러리, 조작판, 팔레트 위치가 모두 필요합니다.");
+            return;
+        }
+        if (edits.isStationEdited(station.id())) {
+            player.sendMessage(ChatColor.RED + "관리자가 위치를 편집하고 있는 캔버스입니다.");
             return;
         }
         if (station.occupied()) {
@@ -704,7 +888,7 @@ public final class ManualStationWorkflowService {
             player.sendMessage(ChatColor.RED + "임시저장 그림을 불러오지 못했습니다. 캔버스 크기와 콘솔 로그를 확인해 주세요.");
             return;
         }
-        if (paletteWorkflow == null || !paletteWorkflow.openBoardAt(player, paletteCandidate)) {
+        if (usesBoard(player) && (paletteWorkflow == null || !paletteWorkflow.openBoardAt(player, paletteCandidate))) {
             canvasWorkflow.remove(player.getUniqueId());
             spawnBlankCanvas(station);
             player.sendMessage(ChatColor.RED + "지정된 위치에 수동 팔레트를 열 수 없습니다.");
@@ -843,7 +1027,7 @@ public final class ManualStationWorkflowService {
             paintPanels.clear(player.getUniqueId());
         }
         if (paintPanelModes != null && paintPanelModes.contains(player.getUniqueId())) {
-            paintPanelModes.end(player, true);
+            paintPanelModes.end(player);
         } else if (paintPanelModes != null) {
             paintPanelModes.restoreInteractionRangeOnly(player);
         }
@@ -851,6 +1035,19 @@ public final class ManualStationWorkflowService {
         if (restoreBlank) {
             stations.station(station.id()).ifPresent(this::spawnBlankCanvas);
         }
+    }
+
+    public boolean reshowStation(Player player) {
+        ManualStation station = stations.occupiedBy(player.getUniqueId()).orElse(null);
+        if (station == null) {
+            return false;
+        }
+        if (paintPanelModes != null && paintPanelModes.contains(player.getUniqueId())) {
+            paintPanelModes.end(player);
+            paintPanelModes.applyInteractionRangeOnly(player);
+        }
+        showStationUi(player, station);
+        return true;
     }
 
     private void showStationUi(Player player, ManualStation station) {
@@ -902,6 +1099,10 @@ public final class ManualStationWorkflowService {
     }
 
     private void spawnBlankCanvas(ManualStation station) {
+        // 서버가 꺼지는 중에는 다시 세우지 않는다. 다음에 켜질 때 세운다.
+        if (!plugin.isEnabled()) {
+            return;
+        }
         StationCanvasSlot slot = station.canvas();
         if (slot == null) {
             return;
@@ -936,7 +1137,7 @@ public final class ManualStationWorkflowService {
         return value ? "Y" : "N";
     }
 
-    private enum PlacementType {
+    enum PlacementType {
         CANVAS,
         GALLERY,
         CONTROL,

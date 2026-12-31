@@ -2,9 +2,8 @@ package org.ha2yo.paint.workflow;
 
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
-import org.ha2yo.paint.manager.InventorySnapshot;
 import org.ha2yo.paint.model.tool.Tool;
-import org.ha2yo.paint.service.PaintInventoryModeService;
+import org.ha2yo.paint.service.InventoryVault;
 import org.ha2yo.paint.service.PaintPanelModeService;
 import org.ha2yo.paint.service.ToolItemService;
 
@@ -13,7 +12,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 public final class InventoryToolWorkflowService {
-    private final PaintInventoryModeService inventoryModes;
+    private final InventoryVault vault;
     private final ToolItemService toolItems;
     private final PaintPanelModeService paintPanelModes;
     private final Supplier<PlacementModeWorkflowService> placementModeWorkflow;
@@ -23,7 +22,7 @@ public final class InventoryToolWorkflowService {
     private final Map<UUID, Integer> rememberedAdvancedToolSlots;
 
     public InventoryToolWorkflowService(
-            PaintInventoryModeService inventoryModes,
+            InventoryVault vault,
             ToolItemService toolItems,
             PaintPanelModeService paintPanelModes,
             Supplier<PlacementModeWorkflowService> placementModeWorkflow,
@@ -32,7 +31,7 @@ public final class InventoryToolWorkflowService {
             Map<UUID, Integer> rememberedBasicToolSlots,
             Map<UUID, Integer> rememberedAdvancedToolSlots
     ) {
-        this.inventoryModes = inventoryModes;
+        this.vault = vault;
         this.toolItems = toolItems;
         this.paintPanelModes = paintPanelModes;
         this.placementModeWorkflow = placementModeWorkflow;
@@ -45,23 +44,28 @@ public final class InventoryToolWorkflowService {
     public void giveTools(Player player) {
         UUID playerId = player.getUniqueId();
         boolean advanced = advancedToolModes.getOrDefault(playerId, false);
-        saveInventoryIfNeeded(player);
+        vault.take(player, InventoryVault.Layer.TOOLS);
         toolItems.giveToolItems(player, selectedTools, advanced, rememberedToolSlot(playerId, advanced, player.getInventory().getHeldItemSlot()));
     }
 
-    public void saveInventoryIfNeeded(Player player) {
-        inventoryModes.saveIfNeeded(player);
+    /** 도구를 다시 채운다. 맡아 둔 인벤토리가 없을 때 채우면 플레이어의 핫바를 지우게 되므로 남은 도구만 치운다. */
+    public void refreshTools(Player player, Map<UUID, Tool> selectedTools, boolean advanced, int heldSlot) {
+        if (vault.holds(player.getUniqueId(), InventoryVault.Layer.TOOLS)) {
+            toolItems.giveToolItems(player, selectedTools, advanced, heldSlot);
+        } else {
+            vault.clearStray(player);
+        }
     }
 
     public void restoreInventory(Player player) {
-        inventoryModes.restore(player);
-    }
-
-    public void restoreModeInventory(Player player, InventorySnapshot snapshot) {
-        inventoryModes.restoreWhenNoMode(player, snapshot, this::hasActiveToolOverrideMode);
+        vault.giveBack(player, InventoryVault.Layer.TOOLS);
     }
 
     public void clearStrayPaintTools(Player player) {
+        if (!vault.holdsAny(player.getUniqueId())) {
+            vault.clearStray(player);
+            return;
+        }
         boolean changed = false;
         for (int slot = 0; slot < player.getInventory().getSize(); slot++) {
             ItemStack item = player.getInventory().getItem(slot);
@@ -108,7 +112,28 @@ public final class InventoryToolWorkflowService {
 
     public void startPaintPanelModeIfNeeded(Player player) {
         if (paintPanelModes != null) {
-            paintPanelModes.startIfNeeded(player, () -> clearArtworkPlacementInventory(player));
+            if (!isPaintPanelModeActive(player.getUniqueId())) {
+                endPlacementModes(player);
+            }
+            paintPanelModes.startIfNeeded(player);
+        }
+    }
+
+    /** 놓기/치우기 중에 메뉴를 열면 먼저 끝내 원래 인벤토리를 돌려준다. 두 작업이 겹쳐 클릭이 엉키지 않게 한다. */
+    public void endPlacementModes(Player player) {
+        PlacementModeWorkflowService workflow = placementModeWorkflow.get();
+        if (workflow == null) {
+            return;
+        }
+        UUID playerId = player.getUniqueId();
+        if (isCanvasPlacementModeActive(playerId)) {
+            workflow.endCanvas(player, false);
+        }
+        if (isArtworkPlacementModeActive(playerId)) {
+            workflow.endArtwork(player, false);
+        }
+        if (isExhibitRemovalModeActive(playerId)) {
+            workflow.endExhibitRemoval(player, false);
         }
     }
 
@@ -120,40 +145,8 @@ public final class InventoryToolWorkflowService {
 
     public void endPaintPanelMode(Player player, boolean restoreInventory) {
         if (paintPanelModes != null) {
-            paintPanelModes.end(player, restoreInventory);
+            paintPanelModes.end(player);
         }
-    }
-
-    public boolean shouldDeferCanvasOwnerInventoryRestore(UUID ownerId) {
-        return hasActiveToolOverrideMode(ownerId);
-    }
-
-    public void deferCanvasOwnerInventoryRestore(UUID ownerId) {
-        InventorySnapshot snapshot = inventoryModes.snapshot(ownerId);
-        if (snapshot == null) {
-            return;
-        }
-        if (isPaintPanelModeActive(ownerId)) {
-            paintPanelModes.putInventory(ownerId, snapshot);
-        }
-
-        PlacementModeWorkflowService workflow = placementModeWorkflow.get();
-        if (workflow == null) {
-            return;
-        }
-        if (isArtworkPlacementModeActive(ownerId)) {
-            workflow.putArtworkInventory(ownerId, snapshot);
-        }
-        if (isExhibitRemovalModeActive(ownerId)) {
-            workflow.putExhibitRemovalInventory(ownerId, snapshot);
-        }
-    }
-
-    public void clearArtworkPlacementInventory(Player player) {
-        player.getInventory().clear();
-        player.getInventory().setArmorContents(new ItemStack[4]);
-        player.getInventory().setExtraContents(new ItemStack[player.getInventory().getExtraContents().length]);
-        player.setItemOnCursor(null);
     }
 
     public void ensureArtworkPlacementTool(Player player) {
@@ -174,20 +167,6 @@ public final class InventoryToolWorkflowService {
         PlacementModeWorkflowService workflow = placementModeWorkflow.get();
         if (workflow != null) {
             workflow.ensureExhibitRemovalTool(player);
-        }
-    }
-
-    public void restoreArtworkPlacementInventory(Player player) {
-        PlacementModeWorkflowService workflow = placementModeWorkflow.get();
-        if (workflow != null) {
-            workflow.restoreArtworkInventory(player);
-        }
-    }
-
-    public void restoreExhibitRemovalInventory(Player player) {
-        PlacementModeWorkflowService workflow = placementModeWorkflow.get();
-        if (workflow != null) {
-            workflow.restoreExhibitRemovalInventory(player);
         }
     }
 

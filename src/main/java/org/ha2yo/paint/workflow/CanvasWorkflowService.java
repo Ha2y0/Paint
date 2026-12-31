@@ -37,8 +37,6 @@ public final class CanvasWorkflowService {
     private final Consumer<UUID> canvasMapCleaner;
     private final Consumer<UUID> layerOpacityLockCleaner;
     private final Function<UUID, Player> onlinePlayerResolver;
-    private final Predicate<UUID> inventoryRestoreDeferrer;
-    private final Consumer<UUID> deferredInventoryRestorer;
     private final Consumer<Player> inventoryRestorer;
     private final Consumer<Player> strayToolCleaner;
     private final CanvasLifecycleService.MapItemFactory canvasCreator;
@@ -65,8 +63,6 @@ public final class CanvasWorkflowService {
             Consumer<UUID> canvasMapCleaner,
             Consumer<UUID> layerOpacityLockCleaner,
             Function<UUID, Player> onlinePlayerResolver,
-            Predicate<UUID> inventoryRestoreDeferrer,
-            Consumer<UUID> deferredInventoryRestorer,
             Consumer<Player> inventoryRestorer,
             Consumer<Player> strayToolCleaner,
             CanvasLifecycleService.MapItemFactory canvasCreator,
@@ -92,8 +88,6 @@ public final class CanvasWorkflowService {
         this.canvasMapCleaner = canvasMapCleaner;
         this.layerOpacityLockCleaner = layerOpacityLockCleaner;
         this.onlinePlayerResolver = onlinePlayerResolver;
-        this.inventoryRestoreDeferrer = inventoryRestoreDeferrer;
-        this.deferredInventoryRestorer = deferredInventoryRestorer;
         this.inventoryRestorer = inventoryRestorer;
         this.strayToolCleaner = strayToolCleaner;
         this.canvasCreator = canvasCreator;
@@ -120,10 +114,15 @@ public final class CanvasWorkflowService {
                 0,
                 backgroundColor
         );
-        PlayerCanvas canvas = canvasLifecycle.create(ownerId, pixelCanvas, origin, facing, right, canvasCreator);
-        canvasMapSender.accept(canvas);
-        layerDisplayUpdater.accept(canvas);
-        return canvasHandleFactory.apply(canvas);
+        try {
+            PlayerCanvas canvas = canvasLifecycle.create(ownerId, pixelCanvas, origin, facing, right, canvasCreator);
+            canvasMapSender.accept(canvas);
+            layerDisplayUpdater.accept(canvas);
+            return canvasHandleFactory.apply(canvas);
+        } catch (RuntimeException failure) {
+            remove(ownerId);
+            throw failure;
+        }
     }
 
     public boolean remove(UUID ownerId) {
@@ -143,11 +142,7 @@ public final class CanvasWorkflowService {
 
         Player owner = onlinePlayerResolver.apply(ownerId);
         if (owner != null) {
-            if (inventoryRestoreDeferrer.test(ownerId)) {
-                deferredInventoryRestorer.accept(ownerId);
-            } else {
-                inventoryRestorer.accept(owner);
-            }
+            inventoryRestorer.accept(owner);
             strayToolCleaner.accept(owner);
         }
         return true;

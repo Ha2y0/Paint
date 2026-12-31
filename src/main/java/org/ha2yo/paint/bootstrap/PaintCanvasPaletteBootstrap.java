@@ -48,6 +48,11 @@ final class PaintCanvasPaletteBootstrap {
                         PaintApplication.DEFAULT_OBSERVER_CANVAS_MAP_DISTANCE
                 )
         );
+        if (c.plugin().getConfig().getBoolean("map-render.direct-frame-updates", false)
+                && c.plugin().getConfig().getDouble("map-render.observer-distance", -1) == 0
+                && c.plugin().getServer().getMinecraftVersion().equals("26.3")) {
+            canvasRuntime.canvasLifecycle.enableDirectUpdates(canvasRuntime.canvasMaps);
+        }
         canvasRuntime.canvasMapRenderer = new CanvasMapRenderService(
                 c.plugin(),
                 PaintApplication.BACKGROUND_COLOR,
@@ -60,7 +65,11 @@ final class PaintCanvasPaletteBootstrap {
                 c.plugin(),
                 PaintApplication.CANVAS_LAYER_DISPLAY_TAG,
                 PaintApplication.LAYER_OPACITY_INTERACTION_LOCK_MILLIS,
-                canvasRuntime.paletteLayerWorkflow::layerPlaneHit
+                canvasRuntime.paletteLayerWorkflow::layerPlaneHit,
+                PaintApplication.MAP_SIZE,
+                PaintApplication.BACKGROUND_COLOR,
+                coreRuntime.featureService::shaderRgbEnabled,
+                coreRuntime.reusableMaps
         );
         canvasRuntime.layerWorkflow = new LayerWorkflowService(
                 canvasRuntime.layerPanels,
@@ -128,8 +137,6 @@ final class PaintCanvasPaletteBootstrap {
                     }
                 },
                 c.plugin().getServer()::getPlayer,
-                panelRuntime.inventoryToolWorkflow::shouldDeferCanvasOwnerInventoryRestore,
-                panelRuntime.inventoryToolWorkflow::deferCanvasOwnerInventoryRestore,
                 panelRuntime.inventoryToolWorkflow::restoreInventory,
                 panelRuntime.inventoryToolWorkflow::clearStrayPaintTools,
                 canvasRuntime.canvasMapRenderer::createMapItem,

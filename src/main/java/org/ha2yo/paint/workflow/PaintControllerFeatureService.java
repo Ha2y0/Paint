@@ -164,14 +164,16 @@ public final class PaintControllerFeatureService {
 
     public boolean setCanvasVisibleFor(UUID ownerId, Player viewer, boolean visible) {
         CanvasLifecycleService lifecycle = canvasLifecycle.get();
-        if (lifecycle == null || viewer == null || !lifecycle.setCanvasVisibleFor(ownerId, viewer, visible)) {
-            return false;
-        }
+        if (lifecycle == null || viewer == null) return false;
+        PlayerCanvas canvas = lifecycle.canvas(ownerId);
+        if (canvas == null) return false;
+        boolean returning = visible && canvas.isHiddenFor(viewer.getUniqueId());
+        if (!lifecycle.setCanvasVisibleFor(ownerId, viewer, visible)) return false;
         if (visible) {
-            PlayerCanvas canvas = lifecycle.canvas(ownerId);
             CanvasMapSyncService maps = canvasMaps.get();
-            if (canvas != null && maps != null) {
-                maps.sendTo(canvas, viewer, true);
+            if (maps != null) {
+                // The same client keeps received maps when only the frames were hidden.
+                maps.sendTo(canvas, viewer, !returning);
             }
         }
         return true;

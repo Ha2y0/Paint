@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
@@ -34,6 +35,43 @@ public final class CanvasMapSyncService {
     private final Map<UUID, Integer> nextCanvasMapTileSendOffsets = new HashMap<>();
     private final Map<UUID, Long> lastObserverCanvasMapSends = new HashMap<>();
     private BukkitTask canvasMapSendTask;
+    private final Map<UUID, PlayerCanvas> direct = new HashMap<>();
+    private final Map<UUID, Set<UUID>> newlyTracked = new LinkedHashMap<>();
+    private final Map<UUID, BukkitTask> observerRetries = new HashMap<>();
+
+    void startDirect(PlayerCanvas canvas) {
+        direct.put(canvas.ownerId(), canvas);
+        queue(canvas.ownerId());
+    }
+
+    void trackingStarted(PlayerCanvas canvas, Player viewer) {
+        if (direct.get(canvas.ownerId()) != canvas) return;
+        newlyTracked.computeIfAbsent(viewer.getUniqueId(), ignored -> new LinkedHashSet<>()).add(canvas.ownerId());
+        ensureTask();
+    }
+
+    // Collapse the 25 frame events for a canvas. Spread a full arena join across
+    // at most five ticks for 20 canvases, without affecting normal brush updates.
+    private void flushTracking() {
+        if (newlyTracked.isEmpty()) return;
+        for (UUID id : List.copyOf(newlyTracked.keySet())) {
+            Player viewer = plugin.getServer().getPlayer(id);
+            Set<UUID> pending = newlyTracked.get(id);
+            if (viewer == null || pending == null) {
+                newlyTracked.remove(id);
+                continue;
+            }
+            int budget = 4;
+            for (UUID owner : List.copyOf(pending)) {
+                pending.remove(owner);
+                PlayerCanvas canvas = direct.get(owner);
+                if (canvas == null || canvas.isHiddenFor(id)) continue;
+                sendToRecipients(canvas, List.of(viewer), false, null, true);
+                if (--budget == 0) break;
+            }
+            if (pending.isEmpty()) newlyTracked.remove(id);
+        }
+    }
 
     public CanvasMapSyncService(
             Paint plugin,
@@ -51,7 +89,8 @@ public final class CanvasMapSyncService {
         this.flushBudget = flushBudget;
         this.observerSendIntervalMillis = observerSendIntervalMillis;
         double safeObserverDistance = Math.max(1.0D, observerDistance);
-        this.observerDistanceSquared = safeObserverDistance * safeObserverDistance;
+        this.observerDistanceSquared = observerDistance == 0.0D
+                ? Double.POSITIVE_INFINITY : safeObserverDistance * safeObserverDistance;
     }
 
     public void send(PlayerCanvas canvas) {
@@ -67,10 +106,14 @@ public final class CanvasMapSyncService {
             return;
         }
 
-        sendToRecipients(canvas, List.of(player), force, null, false);
+        sendToRecipients(canvas, List.of(player), force, null, direct.get(canvas.ownerId()) == canvas);
     }
 
     public void clearCanvas(UUID canvasId) {
+        direct.remove(canvasId);
+        newlyTracked.values().forEach(ids -> ids.remove(canvasId));
+        BukkitTask retry = observerRetries.remove(canvasId);
+        if (retry != null) retry.cancel();
         pendingCanvasMapSends.remove(canvasId);
         rendererCompletedCanvasMapSends.remove(canvasId);
         nextCanvasMapTileSendOffsets.remove(canvasId);
@@ -78,6 +121,10 @@ public final class CanvasMapSyncService {
     }
 
     public void clearAll() {
+        direct.clear();
+        newlyTracked.clear();
+        observerRetries.values().forEach(BukkitTask::cancel);
+        observerRetries.clear();
         pendingCanvasMapSends.clear();
         rendererCompletedCanvasMapSends.clear();
         rendererCompletedCanvasMapSendTaskQueued.set(false);
@@ -105,7 +152,8 @@ public final class CanvasMapSyncService {
     }
 
     private void flushPending() {
-        if (pendingCanvasMapSends.isEmpty()) {
+        flushTracking();
+        if (pendingCanvasMapSends.isEmpty() && newlyTracked.isEmpty()) {
             stopTask();
             return;
         }
@@ -125,7 +173,7 @@ public final class CanvasMapSyncService {
                 sendNow(canvas);
             }
         }
-        if (pendingCanvasMapSends.isEmpty()) {
+        if (pendingCanvasMapSends.isEmpty() && newlyTracked.isEmpty()) {
             stopTask();
         }
     }
@@ -169,6 +217,7 @@ public final class CanvasMapSyncService {
             return;
         }
 
+        List<Player> recipientsToSend = new ArrayList<>(validRecipients.size());
         for (CanvasMapTile tile : canvas.mapTiles()) {
             int tileVersion = canvas.pixelCanvas().tileVersion(tile.tileX(), tile.tileY());
             int tileIndex = tile.tileY() * canvas.pixelCanvas().blockWidth() + tile.tileX();
@@ -176,7 +225,7 @@ public final class CanvasMapSyncService {
                 continue;
             }
 
-            List<Player> recipientsToSend = new ArrayList<>();
+            recipientsToSend.clear();
             for (Player player : validRecipients) {
                 int[] sentTileVersions = canvas.sentTileVersions(player.getUniqueId());
                 if (force || sentTileVersions[tileIndex] != tileVersion) {
@@ -350,6 +399,9 @@ public final class CanvasMapSyncService {
     }
 
     private boolean isNearCanvas(Player player, PlayerCanvas canvas) {
+        if (observerDistanceSquared == Double.POSITIVE_INFINITY) {
+            return true;
+        }
         Location location = player.getLocation();
         double deltaX = location.getX() - (canvas.plane().x() + 0.5D);
         double deltaY = location.getY() - (canvas.plane().y() + 0.5D);
@@ -357,18 +409,43 @@ public final class CanvasMapSyncService {
         return deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ <= observerDistanceSquared;
     }
 
+    private boolean isLiveCatchMap(PlayerCanvas canvas) {
+        var world = plugin.getServer().getWorld(canvas.plane().worldId());
+        if (world == null || !world.hasMetadata("crayon-catch-live-map")) return false;
+        for (var marker : world.getMetadata("crayon-catch-live-map")) {
+            var owner = marker.getOwningPlugin();
+            if (owner == null || !owner.isEnabled() || !"PixelPainter".equals(owner.getName())) continue;
+            Object map = marker.value();
+            for (var tile : canvas.mapTiles()) {
+                if (tile.mapView() == map) return true;
+            }
+        }
+        return false;
+    }
+
     private void sendToObserversIfDue(PlayerCanvas canvas, long nowMillis) {
-        List<Player> observers = observerRecipients(canvas);
-        if (observers.isEmpty()) {
-            return;
-        }
-
+        UUID id = canvas.ownerId();
+        boolean managed = direct.get(id) == canvas;
+        // flushPending coalesces input per tick. sendToRecipients skips unchanged tile versions.
+        boolean live = isLiveCatchMap(canvas);
         long lastSentMillis = lastObserverCanvasMapSends.getOrDefault(canvas.ownerId(), 0L);
-        if (nowMillis - lastSentMillis < observerSendIntervalMillis) {
+        if (!live && nowMillis - lastSentMillis < observerSendIntervalMillis) {
+            // A final stroke may be the last request. Without Paper's frame poll
+            // there must be a trailing delivery even if drawing has stopped.
+            if (managed && !observerRetries.containsKey(id)) {
+                long delay = Math.max(1, (observerSendIntervalMillis - (nowMillis - lastSentMillis) + 49) / 50);
+                observerRetries.put(id, plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+                    observerRetries.remove(id);
+                    if (direct.get(id) == canvas) sendToObserversIfDue(canvas, System.currentTimeMillis());
+                }, delay));
+            }
             return;
         }
-
+        BukkitTask retry = observerRetries.remove(id);
+        if (retry != null) retry.cancel();
+        List<Player> observers = observerRecipients(canvas);
+        if (observers.isEmpty()) return;
         lastObserverCanvasMapSends.put(canvas.ownerId(), nowMillis);
-        sendToRecipients(canvas, observers, false, null, false);
+        sendToRecipients(canvas, observers, false, null, managed || live);
     }
 }

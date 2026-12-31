@@ -19,6 +19,7 @@ import org.joml.AxisAngle4f;
 import org.ha2yo.paint.Paint;
 import org.ha2yo.paint.model.BlockKey;
 import org.ha2yo.paint.model.PaintArtwork;
+import org.ha2yo.paint.renderer.GalleryBoardPainter;
 import org.ha2yo.paint.renderer.GalleryImageMapRenderer;
 
 import javax.imageio.ImageIO;
@@ -32,9 +33,12 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -51,6 +55,9 @@ public final class ArtworkPreviewService {
     private static final int SEARCH_ROW = 0;
     private static final int ARTWORK_START_ROW = 1;
     private static final int ACTION_ROW = 5;
+    private static final int TITLE_COLUMNS = 3;
+    private static final int THUMBNAIL_CACHE_SIZE = 256;
+    private static final DateTimeFormatter SAVED_DATE = DateTimeFormatter.ofPattern("yyyy년 M월 d일");
     private static final double TILE_STEP = 1.0D;
     private static final double TILE_HIT_HALF = 0.52D;
     private static final Color PREVIEW_BUTTON_COLOR = new Color(84, 108, 132);
@@ -60,6 +67,13 @@ public final class ArtworkPreviewService {
 
     private final Paint plugin;
     private final int mapSize;
+    private final GalleryBoardPainter painter;
+    private final Map<String, BufferedImage> thumbnailCache = new LinkedHashMap<>(16, 0.75F, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, BufferedImage> eldest) {
+            return size() > THUMBNAIL_CACHE_SIZE;
+        }
+    };
     private final Color backgroundColor;
     private final BooleanSupplier shaderRgbEnabled;
     private final ReusableMapPoolService reusableMaps;
@@ -78,6 +92,8 @@ public final class ArtworkPreviewService {
     ) {
         this.plugin = plugin;
         this.mapSize = mapSize;
+        this.painter = new GalleryBoardPainter(mapSize);
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> GalleryBoardPainter.warmUp(mapSize));
         this.backgroundColor = backgroundColor;
         this.shaderRgbEnabled = shaderRgbEnabled;
         this.reusableMaps = reusableMaps;
@@ -113,13 +129,25 @@ public final class ArtworkPreviewService {
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(world, BOARD_WIDTH * BOARD_HEIGHT);
         int mapIndex = 0;
         try {
+            boolean legacy = LegacyLook.GALLERY.on(plugin, playerId);
             String searchText = searchBarText(searchQuery);
+            Map<Integer, File> late = new HashMap<>();
+            GalleryBoardPainter.Board drawn = legacy ? null
+                    : board(artworks, safePage, selectedIndex, deleteArmed, searchText, manualStationGallery, imageFile, late);
+            BufferedImage[] tiles = legacy ? null : painter.paint(drawn);
             PreviewClick searchClick = new PreviewClick(PreviewClickAction.SEARCH, -1);
             for (int col = 0; col < BOARD_WIDTH; col++) {
                 ItemFrame frame = spawnFloatingMapFrame(world, center, right, front, col, SEARCH_ROW);
-                frame.setItem(createMapItem(mapLease, mapIndex++, searchBarTile(searchText, col, BOARD_WIDTH)), false);
-                gridClicks[SEARCH_ROW][col] = searchClick;
-                register(entityIds, frame, searchClick);
+                entityIds.add(frame.getUniqueId());
+                frame.setItem(createMapItem(mapLease, mapIndex++,
+                        legacy ? searchBarTile(searchText, col, BOARD_WIDTH) : tiles[col]), false);
+                PreviewClick headerClick = legacy ? searchClick : headerClick(col, !searchText.isBlank(), manualStationGallery);
+                if (headerClick == null) {
+                    registerDecoration(frame);
+                    continue;
+                }
+                gridClicks[SEARCH_ROW][col] = headerClick;
+                register(frame, headerClick);
             }
 
             int pageStart = safePage * ARTWORKS_PER_PAGE;
@@ -127,8 +155,8 @@ public final class ArtworkPreviewService {
                 for (int col = 0; col < BOARD_WIDTH; col++) {
                     int slot = (row - ARTWORK_START_ROW) * BOARD_WIDTH + col;
                     int artworkIndex = pageStart + slot;
-                    BufferedImage image = blankTile();
-                    if (artworkIndex >= 0 && artworkIndex < artworks.size()) {
+                    BufferedImage image = legacy ? blankTile() : tiles[row * BOARD_WIDTH + col];
+                    if (legacy && artworkIndex >= 0 && artworkIndex < artworks.size()) {
                         try {
                             image = thumbnail(imageFile.apply(artworks.get(artworkIndex)), artworkIndex == selectedIndex);
                         } catch (IOException e) {
@@ -136,13 +164,14 @@ public final class ArtworkPreviewService {
                         }
                     }
                     ItemFrame frame = spawnFloatingMapFrame(world, center, right, front, col, row);
+                    entityIds.add(frame.getUniqueId());
                     frame.setItem(createMapItem(mapLease, mapIndex++, image), false);
                     if (artworkIndex >= 0 && artworkIndex < artworks.size()) {
                         PreviewClick click = new PreviewClick(PreviewClickAction.ARTWORK, artworkIndex, artworks.get(artworkIndex).displayName());
                         gridClicks[row][col] = click;
-                        register(entityIds, frame, click);
+                        register(frame, click);
                     } else {
-                        registerDecoration(entityIds, frame);
+                        registerDecoration(frame);
                     }
                 }
             }
@@ -164,22 +193,141 @@ public final class ArtworkPreviewService {
                     new PreviewButton("전시", null, PreviewClickAction.EXHIBIT, PREVIEW_BUTTON_COLOR),
                     new PreviewButton(deleteArmed ? "삭제 확인" : "삭제", null, PreviewClickAction.DELETE, deleteArmed ? DELETE_CONFIRM_BUTTON_COLOR : DELETE_BUTTON_COLOR)
             };
-            for (int col = 0; col < actionButtons.length; col++) {
+            BoardCell[] cells = legacy
+                    ? Arrays.stream(actionButtons).map(button -> new BoardCell(buttonTile(button), button.action(), "")).toArray(BoardCell[]::new)
+                    : actionCells(tiles, manualStationGallery, deleteArmed);
+            for (int col = 0; col < cells.length; col++) {
                 ItemFrame frame = spawnFloatingMapFrame(world, center, right, front, col, ACTION_ROW);
-                PreviewButton button = actionButtons[col];
-                frame.setItem(createMapItem(mapLease, mapIndex++, buttonTile(button)), false);
-                PreviewClick click = new PreviewClick(button.action(), -1, "");
+                entityIds.add(frame.getUniqueId());
+                BoardCell cell = cells[col];
+                frame.setItem(createMapItem(mapLease, mapIndex++, cell.image()), false);
+                if (cell.action() == null) {
+                    registerDecoration(frame);
+                    continue;
+                }
+                PreviewClick click = new PreviewClick(cell.action(), -1, cell.tooltip());
                 gridClicks[ACTION_ROW][col] = click;
-                register(entityIds, frame, click);
+                register(frame, click);
             }
 
-            previews.put(playerId, new PreviewBoard(entityIds, world.getUID(), center, front, right, gridClicks, mapLease));
+            PreviewBoard shown = new PreviewBoard(entityIds, world.getUID(), center, front, right, gridClicks, mapLease);
+            previews.put(playerId, shown);
+            if (!late.isEmpty()) {
+                loadLate(player, shown, drawn, late);
+            }
         } catch (RuntimeException e) {
             removeEntities(entityIds);
             reusableMaps.release(mapLease);
             throw e;
         }
     }
+
+    private GalleryBoardPainter.Board board(
+            List<PaintArtwork> artworks,
+            int page,
+            int selectedIndex,
+            boolean deleteArmed,
+            String query,
+            boolean manualStationGallery,
+            Function<PaintArtwork, File> imageFile,
+            Map<Integer, File> late
+    ) {
+        int from = page * ARTWORKS_PER_PAGE;
+        PaintArtwork selected = selectedIndex >= 0 && selectedIndex < artworks.size() ? artworks.get(selectedIndex) : null;
+        return new GalleryBoardPainter.Board(
+                boardThumbnails(artworks, from, from + ARTWORKS_PER_PAGE, imageFile, late),
+                selected == null ? -1 : selectedIndex - from,
+                selected == null ? (query.isBlank() ? "그림이 없습니다" : "검색 결과가 없습니다") : selected.displayName(),
+                selected == null ? "" : selected.createdAt().format(SAVED_DATE),
+                query,
+                (page + 1) + " / " + pageCount(artworks),
+                !manualStationGallery,
+                deleteArmed,
+                false
+        );
+    }
+
+    /** 아직 읽지 않은 그림은 빈칸으로 두고 late에 적는다. */
+    private List<BufferedImage> boardThumbnails(
+            List<PaintArtwork> artworks, int from, int to, Function<PaintArtwork, File> imageFile, Map<Integer, File> late) {
+        List<BufferedImage> images = new ArrayList<>();
+        for (int index = from; index < Math.min(to, artworks.size()); index++) {
+            File file = imageFile.apply(artworks.get(index));
+            BufferedImage image = thumbnailCache.get(thumbnailKey(file));
+            if (image == null) {
+                late.put(index - from, file);
+            }
+            images.add(image);
+        }
+        return images;
+    }
+
+    private static String thumbnailKey(File file) {
+        return file.getPath() + '|' + file.lastModified();
+    }
+
+    /** 그림 파일은 다른 스레드에서 읽고, 다 되면 그 칸만 바꾼다. 그 사이 판이 바뀌었으면 읽은 것만 남긴다. */
+    private void loadLate(Player player, PreviewBoard shown, GalleryBoardPainter.Board drawn, Map<Integer, File> late) {
+        boolean shaderRgb = shaderRgbEnabled.getAsBoolean();
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+            Map<String, BufferedImage> read = new HashMap<>();
+            List<BufferedImage> pictures = new ArrayList<>(drawn.artworks());
+            late.forEach((slot, file) -> {
+                String key = thumbnailKey(file);
+                try {
+                    BufferedImage source = ImageIO.read(file);
+                    if (source == null) {
+                        throw new IOException("Could not decode " + file.getPath());
+                    }
+                    BufferedImage image = painter.thumbnail(source);
+                    pictures.set(slot, image);
+                    read.put(key, image);
+                } catch (IOException | RuntimeException e) {
+                    plugin.getLogger().warning("Could not load Paint artwork preview tile: " + e.getMessage());
+                }
+            });
+            BufferedImage[] tiles = painter.paint(drawn.with(pictures));
+            Map<Integer, GalleryImageMapRenderer> maps = new HashMap<>();
+            for (int slot : late.keySet()) {
+                int tile = ARTWORK_START_ROW * BOARD_WIDTH + slot;
+                maps.put(tile, new GalleryImageMapRenderer(tiles[tile], 0, 0, mapSize, backgroundColor, shaderRgb));
+            }
+            if (!plugin.isEnabled()) {
+                return;
+            }
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                thumbnailCache.putAll(read);
+                if (previews.get(player.getUniqueId()) != shown) {
+                    return;
+                }
+                maps.forEach((tile, renderer) -> player.sendMap(reusableMaps.prepareMap(shown.mapLease(), tile, renderer).mapView()));
+            });
+        });
+    }
+
+    private PreviewClick headerClick(int col, boolean searching, boolean manualStationGallery) {
+        if (!manualStationGallery && col == BOARD_WIDTH - 1) {
+            return new PreviewClick(PreviewClickAction.CLOSE, -1, "닫기");
+        }
+        int searchColumn = GalleryBoardPainter.searchColumn(!manualStationGallery);
+        return col == searchColumn || (searching && col >= TITLE_COLUMNS)
+                ? new PreviewClick(PreviewClickAction.SEARCH, -1, "검색") : null;
+    }
+
+    private BoardCell[] actionCells(BufferedImage[] tiles, boolean manualStationGallery, boolean deleteArmed) {
+        int row = ACTION_ROW * BOARD_WIDTH;
+        return new BoardCell[]{
+                new BoardCell(tiles[row], PreviewClickAction.PREVIOUS, "이전"),
+                new BoardCell(tiles[row + 1], null, ""),
+                new BoardCell(tiles[row + 2], PreviewClickAction.NEXT, "다음"),
+                manualStationGallery
+                        ? new BoardCell(tiles[row + 3], null, "")
+                        : new BoardCell(tiles[row + 3], PreviewClickAction.EXHIBIT, "전시"),
+                new BoardCell(tiles[row + 4], PreviewClickAction.EDIT, "편집"),
+                new BoardCell(tiles[row + 5], PreviewClickAction.DELETE, deleteArmed ? "한 번 더 누르면 삭제" : "삭제")
+        };
+    }
+
     public static int pageCount(List<PaintArtwork> artworks) {
         return Math.max(1, (int) Math.ceil(artworks.size() / (double) ARTWORKS_PER_PAGE));
     }
@@ -290,6 +438,10 @@ public final class ArtworkPreviewService {
         Entity entity = hit == null ? null : hit.getHitEntity();
         return entity == null ? null : clicks.get(entity.getUniqueId());
     }
+    public boolean isOpen(UUID playerId) {
+        return previews.containsKey(playerId);
+    }
+
     public void clear(UUID playerId) {
         clearTooltip(playerId);
         PreviewBoard board = previews.remove(playerId);
@@ -337,14 +489,12 @@ public final class ArtworkPreviewService {
         return false;
     }
 
-    private void register(List<UUID> entityIds, ItemFrame frame, PreviewClick click) {
-        registerDecoration(entityIds, frame);
+    private void register(ItemFrame frame, PreviewClick click) {
+        registerDecoration(frame);
         clicks.put(frame.getUniqueId(), click);
     }
 
-    private void registerDecoration(List<UUID> entityIds, ItemFrame frame) {
-        frame.addScoreboardTag(PREVIEW_TAG);
-        entityIds.add(frame.getUniqueId());
+    private void registerDecoration(ItemFrame frame) {
         displayEntityIds.add(frame.getUniqueId());
     }
 
@@ -360,8 +510,8 @@ public final class ArtworkPreviewService {
     }
 
     private TextDisplay spawnTooltip(Player owner, Location location, String text) {
-        TextDisplay display = location.getWorld().spawn(location, TextDisplay.class);
-        display.setPersistent(false);
+        TextDisplay display = location.getWorld().spawn(location, TextDisplay.class,
+                entity -> PaintTransientCleanupService.prepare(entity, PREVIEW_TAG));
         display.setText(text);
         display.setBillboard(Display.Billboard.FIXED);
         display.setBrightness(new Display.Brightness(15, 15));
@@ -376,7 +526,6 @@ public final class ArtworkPreviewService {
                 new Vector3f(0.9F, 0.9F, 1.0F),
                 new AxisAngle4f(0.0F, 0.0F, 1.0F, 0.0F)
         ));
-        display.addScoreboardTag(PREVIEW_TAG);
         displayEntityIds.add(display.getUniqueId());
         for (Player viewer : Bukkit.getOnlinePlayers()) {
             if (!viewer.getUniqueId().equals(owner.getUniqueId())) {
@@ -412,7 +561,8 @@ public final class ArtworkPreviewService {
         location.setYaw(yawFor(front));
         location.setPitch(0.0F);
 
-        ItemFrame frame = world.spawn(location, GlowItemFrame.class);
+        ItemFrame frame = world.spawn(location, GlowItemFrame.class,
+                entity -> PaintTransientCleanupService.prepare(entity, PREVIEW_TAG));
         frame.setFacingDirection(front, true);
         frame.setFixed(true);
         frame.setVisible(false);
@@ -785,6 +935,10 @@ public final class ArtworkPreviewService {
         private PreviewButton(String label, String subLabel, PreviewClickAction action, Color color) {
             this(label, subLabel, action, color, true, false);
         }
+    }
+
+    /** action이 null이면 누를 수 없는 칸이다. */
+    private record BoardCell(BufferedImage image, PreviewClickAction action, String tooltip) {
     }
 
     private record PreviewBoard(

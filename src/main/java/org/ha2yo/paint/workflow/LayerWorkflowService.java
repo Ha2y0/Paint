@@ -57,6 +57,12 @@ public final class LayerWorkflowService {
         }
     }
 
+    public void redraw(UUID ownerId) {
+        if (layerPanels != null) {
+            layerPanels.redraw(canvasResolver.apply(ownerId));
+        }
+    }
+
     public void removeDisplays(UUID ownerId) {
         if (layerPanels != null) {
             layerPanels.remove(ownerId);

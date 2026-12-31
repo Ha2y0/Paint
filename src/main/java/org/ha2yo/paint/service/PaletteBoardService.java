@@ -35,8 +35,6 @@ import java.util.function.Predicate;
 
 import static org.ha2yo.paint.renderer.PaletteMapRenderer.PALETTE_BLOCK_HEIGHT;
 import static org.ha2yo.paint.renderer.PaletteMapRenderer.PALETTE_BLOCK_WIDTH;
-import static org.ha2yo.paint.renderer.PaletteMapRenderer.PALETTE_PIXEL_HEIGHT;
-import static org.ha2yo.paint.renderer.PaletteMapRenderer.PALETTE_PIXEL_WIDTH;
 
 public final class PaletteBoardService {
     private static final double CURSOR_PLACE_DISTANCE = 5.0D;
@@ -92,6 +90,17 @@ public final class PaletteBoardService {
             boolean hasCanvas,
             ArtworkPlacementCandidate candidate
     ) {
+        return openAt(player, selectedColor, brushRadius, mode, hasCanvas, candidate, false);
+    }
+
+    public boolean openAt(
+            Player player,
+            Color selectedColor,
+            int brushRadius,
+            PaletteMode mode,
+            boolean hasCanvas,
+            ArtworkPlacementCandidate candidate, boolean relay
+    ) {
         UUID playerId = player.getUniqueId();
         if (boards.containsKey(playerId)) {
             return true;
@@ -106,30 +115,30 @@ public final class PaletteBoardService {
         }
 
         PalettePlacement placement = placementFromCandidate(candidate);
-        if (!canPlaceAt(placement.origin(), placement.right(), placement.front(), !placement.wallBacked())) {
-            player.sendMessage(ChatColor.RED + "팔레트 보드를 놓을 공간이 막혀 있습니다.");
-            return false;
-        }
-
         remove(playerId);
         PaletteBoard board = new PaletteBoard(
                 playerId,
                 new CanvasPlane(placement.world().getUID(), placement.origin().getX(), placement.origin().getY(), placement.origin().getZ(), placement.facing(), placement.right()),
                 selectedColor,
-                brushRadius
+                brushRadius, relay
         );
+        if (!canPlaceAt(placement.origin(), placement.right(), placement.front(), !placement.wallBacked(), board.columns(), board.rows())) {
+            player.sendMessage(ChatColor.RED + "팔레트 보드를 놓을 공간이 막혀 있습니다.");
+            return false;
+        }
+
         board.setMode(mode);
         PaletteMapRenderer.updateGradientCursorForColor(board, selectedColor);
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(
                 placement.world(),
-                PALETTE_BLOCK_WIDTH * PALETTE_BLOCK_HEIGHT
+                board.columns() * board.rows()
         );
         boards.put(playerId, board);
         mapLeases.put(playerId, mapLease);
 
         try {
-            for (int y = 0; y < PALETTE_BLOCK_HEIGHT; y++) {
-                for (int x = 0; x < PALETTE_BLOCK_WIDTH; x++) {
+            for (int y = 0; y < board.rows(); y++) {
+                for (int x = 0; x < board.columns(); x++) {
                     Block block = placement.origin().getRelative(placement.right(), x).getRelative(BlockFace.UP, y);
                     Block frameSpace = block.getRelative(placement.front());
                     if (!placement.wallBacked()) {
@@ -146,11 +155,11 @@ public final class PaletteBoardService {
                     board.blocks().add(frameSpaceKey);
                     blockBoards.put(frameSpaceKey, board);
 
-                    ItemFrame frame = spawnFloatingMapFrame(placement.world(), block, placement.front());
-                    frame.addScoreboardTag(frameTag);
+                    ItemFrame frame = spawnFloatingMapFrame(placement.world(), block, placement.front(), relay);
                     board.frameIds().add(frame.getUniqueId());
                     frameBoards.put(frame.getUniqueId(), board);
-                    frame.setItem(createMapItem(board, x, PALETTE_BLOCK_HEIGHT - 1 - y), false);
+                    if (relay) player.showEntity(plugin, frame);
+                    frame.setItem(createMapItem(board, x, board.rows() - 1 - y), false);
                 }
             }
 
@@ -201,10 +210,6 @@ public final class PaletteBoardService {
 
             for (BlockKey key : board.blocks()) {
                 blockBoards.remove(key);
-                World world = plugin.getServer().getWorld(key.worldId());
-                if (world != null) {
-                    world.getBlockAt(key.x(), key.y(), key.z()).setType(Material.AIR, false);
-                }
             }
             restoreTransientBlocks(board);
             return true;
@@ -231,6 +236,14 @@ public final class PaletteBoardService {
         return frameBoards.get(frameId);
     }
 
+    public void updateScreenBrush(UUID ownerId, int size) {
+        PaletteBoard board=boards.get(ownerId);
+        if(board==null)return;
+        board.setBrushRadius(size);
+        board.incrementVersion();
+        sendMaps(board);
+    }
+
     public boolean updateSelectedColor(UUID ownerId, Color color) {
         PaletteBoard board = boards.get(ownerId);
         if (board == null || color == null) {
@@ -254,6 +267,7 @@ public final class PaletteBoardService {
 
     public void syncVisibility(Player viewer) {
         for (PaletteBoard board : boards.values()) {
+            if (!board.visibleTo(viewer)) continue;
             for (UUID frameId : board.frameIds()) {
                 Entity entity = Bukkit.getEntity(frameId);
                 if (entity == null) {
@@ -306,7 +320,7 @@ public final class PaletteBoardService {
         }
 
         double distance = planePoint.clone().subtract(eye).dot(normal) / denominator;
-        if (distance < 0.0D || distance > 10.0D) {
+        if (distance < 0.0D || distance > (board.relay() ? 12.0D : 10.0D)) {
             return null;
         }
 
@@ -315,7 +329,7 @@ public final class PaletteBoardService {
         double u = fromOrigin.dot(vectorOf(plane.right()));
         double v = fromOrigin.getY();
 
-        if (u < 0.0D || u >= PALETTE_BLOCK_WIDTH || v < 0.0D || v >= PALETTE_BLOCK_HEIGHT) {
+        if (u < 0.0D || u >= board.columns() || v < 0.0D || v >= board.rows()) {
             return null;
         }
 
@@ -328,6 +342,13 @@ public final class PaletteBoardService {
             return;
         }
 
+        if (board.relay()) {
+            Player owner = Bukkit.getPlayer(board.ownerId());
+            if (owner != null && world.equals(owner.getWorld())) {
+                for (CanvasMapTile tile : board.mapTiles()) owner.sendMap(tile.mapView());
+            }
+            return;
+        }
         for (Player viewer : world.getPlayers()) {
             for (CanvasMapTile tile : board.mapTiles()) {
                 viewer.sendMap(tile.mapView());
@@ -390,8 +411,13 @@ public final class PaletteBoardService {
     }
 
     private boolean canPlaceAt(Block origin, BlockFace right, BlockFace front, boolean requireBackingReplaceable) {
-        for (int y = 0; y < PALETTE_BLOCK_HEIGHT; y++) {
-            for (int x = 0; x < PALETTE_BLOCK_WIDTH; x++) {
+        return canPlaceAt(origin, right, front, requireBackingReplaceable, PALETTE_BLOCK_WIDTH, PALETTE_BLOCK_HEIGHT);
+    }
+
+    private boolean canPlaceAt(Block origin, BlockFace right, BlockFace front, boolean requireBackingReplaceable,
+                               int columns, int rows) {
+        for (int y = 0; y < rows; y++) {
+            for (int x = 0; x < columns; x++) {
                 Block backingBlock = origin.getRelative(right, x).getRelative(BlockFace.UP, y);
                 Block frameSpace = backingBlock.getRelative(front);
                 if ((requireBackingReplaceable && !isReplaceable(backingBlock)) || !isReplaceable(frameSpace)) {
@@ -419,9 +445,12 @@ public final class PaletteBoardService {
                 || block.getType() == Material.SNOW;
     }
 
-    private ItemFrame spawnFloatingMapFrame(World world, Block planeBlock, BlockFace front) {
+    private ItemFrame spawnFloatingMapFrame(World world, Block planeBlock, BlockFace front, boolean relay) {
         Location location = planeBlock.getRelative(front).getLocation().add(0.5D, 0.5D, 0.5D);
-        ItemFrame frame = world.spawn(location, GlowItemFrame.class);
+        ItemFrame frame = world.spawn(location, GlowItemFrame.class, entity -> {
+            PaintTransientCleanupService.prepare(entity, frameTag);
+            if (relay) entity.setVisibleByDefault(false);
+        });
         frame.setFacingDirection(front, true);
         frame.setFixed(true);
         frame.setVisible(false);
@@ -430,7 +459,7 @@ public final class PaletteBoardService {
 
     private ItemStack createMapItem(PaletteBoard board, int tileX, int tileY) {
         ReusableMapPoolService.MapLease mapLease = mapLeases.get(board.ownerId());
-        int mapIndex = tileY * PALETTE_BLOCK_WIDTH + tileX;
+        int mapIndex = tileY * board.columns() + tileX;
         ReusableMapPoolService.PreparedMap preparedMap = reusableMaps.prepareMap(
                 mapLease,
                 mapIndex,
@@ -441,10 +470,9 @@ public final class PaletteBoardService {
     }
 
     private PaletteLook createLook(PaletteBoard board, double u, double v, double distance) {
-        double clampedU = Math.max(0.0D, Math.min(PALETTE_BLOCK_WIDTH - 0.000001D, u));
-        double clampedV = Math.max(0.0D, Math.min(PALETTE_BLOCK_HEIGHT - 0.000001D, v));
-        int x = Math.min(PALETTE_PIXEL_WIDTH - 1, (int) Math.floor(clampedU / PALETTE_BLOCK_WIDTH * PALETTE_PIXEL_WIDTH));
-        int y = Math.min(PALETTE_PIXEL_HEIGHT - 1, (int) Math.floor((PALETTE_BLOCK_HEIGHT - clampedV) / PALETTE_BLOCK_HEIGHT * PALETTE_PIXEL_HEIGHT));
+        int size = PaletteMapRenderer.MAP_SIZE;
+        int x = board.logicalPixel(Math.min(board.columns() * size - 1, (int) (u * size)));
+        int y = board.logicalPixel(Math.min(board.rows() * size - 1, (int) ((board.rows() - v) * size)));
         return new PaletteLook(board, x, y, distance);
     }
 
@@ -461,7 +489,9 @@ public final class PaletteBoardService {
     }
 
     private void restoreTransientBlocks(PaletteBoard board) {
-        board.replacedLightBlocks().forEach(state -> state.update(true, false));
+        board.replacedLightBlocks().forEach(state -> {
+            if (state.getBlock().getType().isAir()) state.update(true, false);
+        });
         board.replacedLightBlocks().clear();
     }
 

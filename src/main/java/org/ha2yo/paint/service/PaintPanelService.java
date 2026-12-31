@@ -15,7 +15,7 @@ import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Transformation;
 import org.bukkit.util.Vector;
 import org.ha2yo.paint.Paint;
-import org.ha2yo.paint.renderer.GalleryImageMapRenderer;
+import org.ha2yo.paint.renderer.MenuBoardPainter;
 import org.joml.AxisAngle4f;
 import org.joml.Vector3f;
 import javax.imageio.ImageIO;
@@ -90,15 +90,17 @@ public final class PaintPanelService {
                 new PanelButton(confirmRemove ? "OK?" : "DEL", "CANVAS", PaintMenuService.MenuAction.REMOVE, confirmRemove ? DELETE_CONFIRM_BUTTON_COLOR : DELETE_BUTTON_COLOR),
                 new PanelButton("EXIT", "PANEL", PaintMenuService.MenuAction.CANCEL, EXIT_BUTTON_COLOR)
         };
+        BufferedImage[] tiles = LegacyLook.MENU.on(plugin, playerId) ? null : MenuBoardPainter.mainMenu(confirmRemove);
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(world, buttons.length);
         try {
             for (int col = 0; col < buttons.length; col++) {
                 PanelButton button = buttons[col];
                 ItemFrame frame = spawnPanelFrame(world, center, right, front, col, 0, buttons.length);
-                frame.setItem(createMapItem(mapLease, col, buttonTile(button)), false);
-                register(entityIds, frame, clickFor(button));
+                register(entityIds, frame, clickFor(button, tiles == null));
+                frame.setItem(createMapItem(mapLease, col, tiles == null ? buttonTile(button) : tiles[col]), false);
             }
-            boards.put(playerId, new PanelBoard(entityIds, centerLocation.clone(), facing, mapLease));
+            boards.put(playerId, new PanelBoard(entityIds, centerLocation.clone(), facing, mapLease,
+                    () -> showMainMenu(playerId, centerLocation, facing, confirmRemove)));
         } catch (RuntimeException e) {
             removeEntities(entityIds);
             reusableMaps.release(mapLease);
@@ -132,15 +134,17 @@ public final class PaintPanelService {
                 new PanelButton("MAKE", width + "x" + height, PaintMenuService.MenuAction.CREATE_CANVAS, new Color(68, 116, 154)),
                 new PanelButton("BACK", "MENU", PaintMenuService.MenuAction.BACK, new Color(126, 82, 62))
         };
+        BufferedImage[] tiles = LegacyLook.MENU.on(plugin, playerId) ? null : MenuBoardPainter.canvasSize(width, height);
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(world, buttons.length);
         try {
             for (int col = 0; col < buttons.length; col++) {
                 PanelButton button = buttons[col];
                 ItemFrame frame = spawnPanelFrame(world, center, right, front, col, 0, buttons.length);
-                frame.setItem(createMapItem(mapLease, col, buttonTile(button)), false);
-                register(entityIds, frame, clickFor(button));
+                register(entityIds, frame, clickFor(button, tiles == null));
+                frame.setItem(createMapItem(mapLease, col, tiles == null ? buttonTile(button) : tiles[col]), false);
             }
-            boards.put(playerId, new PanelBoard(entityIds, centerLocation.clone(), facing, mapLease));
+            boards.put(playerId, new PanelBoard(entityIds, centerLocation.clone(), facing, mapLease,
+                    () -> showCanvasSizeMenu(playerId, centerLocation, facing, width, height, maxSize)));
         } catch (RuntimeException e) {
             removeEntities(entityIds);
             reusableMaps.release(mapLease);
@@ -174,6 +178,7 @@ public final class PaintPanelService {
         };
         int columns = vertical ? 1 : buttons.length;
         int rows = vertical ? buttons.length : 1;
+        BufferedImage[] tiles = LegacyLook.MENU.on(plugin, playerId) ? null : MenuBoardPainter.station(confirmRemove);
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(world, buttons.length);
         try {
             for (int index = 0; index < buttons.length; index++) {
@@ -181,10 +186,11 @@ public final class PaintPanelService {
                 int col = vertical ? 0 : index;
                 int row = vertical ? index : 0;
                 ItemFrame frame = spawnPanelFrame(world, center, right, front, col, row, columns, rows);
-                frame.setItem(createMapItem(mapLease, index, buttonTile(button)), false);
-                register(entityIds, frame, clickFor(button));
+                register(entityIds, frame, clickFor(button, tiles == null));
+                frame.setItem(createMapItem(mapLease, index, tiles == null ? buttonTile(button) : tiles[index]), false);
             }
-            boards.put(playerId, new PanelBoard(entityIds, centerLocation.clone(), facing, mapLease));
+            boards.put(playerId, new PanelBoard(entityIds, centerLocation.clone(), facing, mapLease,
+                    () -> showManualControlPanel(playerId, centerLocation, facing, vertical, confirmRemove)));
         } catch (RuntimeException e) {
             removeEntities(entityIds);
             reusableMaps.release(mapLease);
@@ -262,6 +268,14 @@ public final class PaintPanelService {
         return boards.containsKey(playerId);
     }
 
+    /** 떠 있는 메뉴만 새로 고른 모양으로 다시 그린다. */
+    public void redraw(UUID playerId) {
+        PanelBoard board = boards.get(playerId);
+        if (board != null) {
+            board.again().run();
+        }
+    }
+
     public void clear(UUID playerId) {
         clearTooltip(playerId);
         PanelBoard board = boards.remove(playerId);
@@ -301,8 +315,9 @@ public final class PaintPanelService {
         tooltips.clear();
     }
 
-    private PanelClick clickFor(PanelButton button) {
-        return new PanelClick(button.action(), tooltipFor(button));
+    /** 새 모습은 이름이 늘 보여서 이름표를 띄우지 않는다. */
+    private PanelClick clickFor(PanelButton button, boolean named) {
+        return new PanelClick(button.action(), named ? tooltipFor(button) : "");
     }
 
     private String tooltipFor(PanelButton button) {
@@ -324,7 +339,6 @@ public final class PaintPanelService {
         };
     }
     private void register(List<UUID> entityIds, ItemFrame frame, PanelClick click) {
-        frame.addScoreboardTag(PANEL_TAG);
         entityIds.add(frame.getUniqueId());
         displayEntityIds.add(frame.getUniqueId());
         clicks.put(frame.getUniqueId(), click);
@@ -342,7 +356,8 @@ public final class PaintPanelService {
     }
 
     private TextDisplay spawnTooltip(Player owner, Location location, String text) {
-        TextDisplay display = owner.getWorld().spawn(location, TextDisplay.class);
+        TextDisplay display = owner.getWorld().spawn(location, TextDisplay.class,
+                entity -> PaintTransientCleanupService.prepare(entity, PANEL_TAG));
         display.setText(text);
         display.setBillboard(Display.Billboard.FIXED);
         display.setBrightness(new Display.Brightness(15, 15));
@@ -357,7 +372,6 @@ public final class PaintPanelService {
                 new Vector3f(0.9F, 0.9F, 1.0F),
                 new AxisAngle4f(0.0F, 0.0F, 1.0F, 0.0F)
         ));
-        display.addScoreboardTag(PANEL_TAG);
         displayEntityIds.add(display.getUniqueId());
         for (Player viewer : Bukkit.getOnlinePlayers()) {
             if (!viewer.getUniqueId().equals(owner.getUniqueId())) {
@@ -398,7 +412,8 @@ public final class PaintPanelService {
         location.setYaw(yawFor(front));
         location.setPitch(0.0F);
 
-        ItemFrame frame = world.spawn(location, GlowItemFrame.class);
+        ItemFrame frame = world.spawn(location, GlowItemFrame.class,
+                entity -> PaintTransientCleanupService.prepare(entity, PANEL_TAG));
         frame.setFacingDirection(front, true);
         frame.setFixed(true);
         frame.setVisible(false);
@@ -576,7 +591,8 @@ public final class PaintPanelService {
             List<UUID> entityIds,
             Location centerLocation,
             BlockFace facing,
-            ReusableMapPoolService.MapLease mapLease
+            ReusableMapPoolService.MapLease mapLease,
+            Runnable again
     ) {
     }
 }

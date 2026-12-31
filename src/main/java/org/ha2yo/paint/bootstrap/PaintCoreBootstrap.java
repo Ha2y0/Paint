@@ -2,6 +2,8 @@ package org.ha2yo.paint.bootstrap;
 
 import org.bukkit.NamespacedKey;
 import org.ha2yo.paint.PaintApplication;
+import org.ha2yo.paint.service.InventoryShelf;
+import org.ha2yo.paint.service.InventoryVault;
 import org.ha2yo.paint.service.CanvasLifecycleService;
 import org.ha2yo.paint.service.PaintMenuService;
 import org.ha2yo.paint.service.PaintPanelModeService;
@@ -32,7 +34,7 @@ final class PaintCoreBootstrap {
         coreRuntime.menuActionKey = new NamespacedKey(c.plugin(), "menu_action");
         coreRuntime.artworkIdKey = new NamespacedKey(c.plugin(), "artwork_id");
         coreRuntime.previewActionKey = new NamespacedKey(c.plugin(), "preview_action");
-        coreRuntime.transientCleanup = new PaintTransientCleanupService(PaintApplication.PAINT_TRANSIENT_ENTITY_TAGS, PaintApplication.CANVAS_FRAME_TAG, PaintApplication.EXHIBIT_DISPLAY_TAG);
+        coreRuntime.transientCleanup = new PaintTransientCleanupService(c.plugin(), PaintApplication.PAINT_TRANSIENT_ENTITY_TAGS, PaintApplication.EXHIBIT_DISPLAY_TAG);
         coreRuntime.reusableMaps = new ReusableMapPoolService(c.plugin(), PaintApplication.MAP_SIZE, PaintApplication.BACKGROUND_COLOR);
         canvasRuntime.canvasLifecycle = new CanvasLifecycleService(c.plugin(), PaintApplication.CANVAS_FRAME_TAG);
         coreRuntime.toolItems = new ToolItemService(coreRuntime.paletteColorKey, coreRuntime.brushSizeDeltaKey, coreRuntime.brushSizeValueKey, coreRuntime.toolKey);
@@ -63,7 +65,17 @@ final class PaintCoreBootstrap {
                 () -> canvasRuntime.canvasMaps
         );
         panelRuntime.paintPanels = new PaintPanelService(c.plugin(), PaintApplication.BACKGROUND_COLOR, coreRuntime.featureService::shaderRgbEnabled, coreRuntime.reusableMaps);
+        panelRuntime.inventoryVault = new InventoryVault(
+                new InventoryShelf(new java.io.File(c.plugin().getDataFolder(), "held-inventories"), c.plugin().getLogger()),
+                InventoryVault::isPaintItem,
+                task -> c.plugin().getServer().getScheduler().runTask(c.plugin(), task)
+        );
+        c.plugin().getServer().getPluginManager().registerEvents(panelRuntime.inventoryVault, c.plugin());
+        c.plugin().getServer().getOnlinePlayers().forEach(panelRuntime.inventoryVault::recover);
+        c.plugin().getServer().getScheduler().runTaskTimer(c.plugin(),
+                () -> panelRuntime.inventoryVault.tick(c.plugin().getServer()::getPlayer), 1L, 1L);
         panelRuntime.paintPanelModes = new PaintPanelModeService(
+                panelRuntime.inventoryVault,
                 panelRuntime.paintPanels,
                 coreRuntime.previewActionKey,
                 PaintApplication.ARTWORK_PLACEMENT_TOOL_SLOT,
@@ -72,7 +84,7 @@ final class PaintCoreBootstrap {
                 PaintApplication.PAINT_PANEL_ENTITY_INTERACTION_RANGE
         );
         panelRuntime.inventoryToolWorkflow = new InventoryToolWorkflowService(
-                panelRuntime.inventoryModes,
+                panelRuntime.inventoryVault,
                 coreRuntime.toolItems,
                 panelRuntime.paintPanelModes,
                 () -> placementRuntime.placementModeWorkflow,

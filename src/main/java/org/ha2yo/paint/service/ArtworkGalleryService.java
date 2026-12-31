@@ -131,6 +131,13 @@ public final class ArtworkGalleryService {
         }
     }
 
+    /** 떠 있는 갤러리만 새로 고른 모양으로 다시 그린다. */
+    public void redraw(Player player) {
+        if (previews.isOpen(player.getUniqueId())) {
+            show(player);
+        }
+    }
+
     public void end(Player player) {
         UUID playerId = player.getUniqueId();
         sessions.remove(playerId);
@@ -287,6 +294,10 @@ public final class ArtworkGalleryService {
             return ClickResult.none();
         }
 
+        if (session.artworks().isEmpty() && needsArtwork(click.action())) {
+            return ClickResult.handled();
+        }
+
         return switch (click.action()) {
             case ARTWORK -> {
                 if (click.artworkIndex() < 0 || click.artworkIndex() >= session.artworks().size()) {
@@ -334,6 +345,13 @@ public final class ArtworkGalleryService {
                 yield new ClickResult(leftClick ? ClickAction.FRAME_SELECT : ClickAction.EXHIBIT, session.selectedArtwork());
             }
             case DELETE -> new ClickResult(ClickAction.DELETE, session.selectedArtwork());
+        };
+    }
+
+    private static boolean needsArtwork(ArtworkPreviewService.PreviewClickAction action) {
+        return switch (action) {
+            case EDIT, EXHIBIT, DELETE -> true;
+            default -> false;
         };
     }
 

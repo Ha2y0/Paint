@@ -2,6 +2,7 @@ package org.ha2yo.paint.model;
 
 import java.awt.Color;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Objects;
 
 public final class PixelCanvas {
@@ -23,9 +24,16 @@ public final class PixelCanvas {
     private final int[] layerLabels;
     private final int[] tileVersions;
     private final boolean[] dirtyTiles;
+    private final BitSet[] changedSamples;
+    private final int[] sampleBaseVersions;
     private int activeLayerCount = 1;
     private int activeLayerIndex;
     private int version;
+    private final int[] layerStamps = new int[LAYER_COUNT];
+    private int layerStampCounter;
+    // 되돌리기에 넣은 마지막 복사본. 그 뒤로 안 바뀐 레이어는 다시 복사하지 않고 같이 쓴다.
+    private final Color[][] keptLayers = new Color[LAYER_COUNT][];
+    private final int[] keptStamps = new int[LAYER_COUNT];
 
     public PixelCanvas(
             int width,
@@ -56,10 +64,13 @@ public final class PixelCanvas {
         Arrays.fill(layerOpacityPercent, 100);
         this.tileVersions = new int[blockWidth * blockHeight];
         this.dirtyTiles = new boolean[blockWidth * blockHeight];
+        this.changedSamples = new BitSet[tileVersions.length];
+        this.sampleBaseVersions = new int[tileVersions.length];
         clear();
     }
 
     public synchronized void clear() {
+        stampLayers();
         for (int layer = 0; layer < layers.length; layer++) {
             Arrays.fill(layers[layer], null);
         }
@@ -77,6 +88,7 @@ public final class PixelCanvas {
     }
 
     public synchronized void clearPixels() {
+        stampLayers();
         for (int layer = 0; layer < layers.length; layer++) {
             Arrays.fill(layers[layer], null);
         }
@@ -87,6 +99,7 @@ public final class PixelCanvas {
     }
 
     public synchronized void clearActiveLayer() {
+        stampLayers();
         Arrays.fill(layers[activeLayerIndex], null);
         rebuildComposite();
         version++;
@@ -104,10 +117,12 @@ public final class PixelCanvas {
             return;
         }
 
+        Color before = compositePixels[index];
         layers[activeLayerIndex][index] = color;
+        layerStamps[activeLayerIndex] = ++layerStampCounter;
         updateCompositePixel(index);
         version++;
-        markDirtyTiles(x, y);
+        if (!Objects.equals(before, compositePixels[index])) markDirtyTiles(x, y);
     }
 
     public synchronized void erasePixel(int x, int y) {
@@ -120,10 +135,12 @@ public final class PixelCanvas {
             return;
         }
 
+        Color before = compositePixels[index];
         layers[activeLayerIndex][index] = null;
+        layerStamps[activeLayerIndex] = ++layerStampCounter;
         updateCompositePixel(index);
         version++;
-        markDirtyTiles(x, y);
+        if (!Objects.equals(before, compositePixels[index])) markDirtyTiles(x, y);
     }
 
     public synchronized Color getPixel(int x, int y) {
@@ -224,6 +241,7 @@ public final class PixelCanvas {
     }
 
     public synchronized void restore(Color[] snapshot) {
+        stampLayers();
         if (snapshot.length != layers[0].length) {
             return;
         }
@@ -248,12 +266,17 @@ public final class PixelCanvas {
     public synchronized LayerSnapshot layerSnapshot() {
         Color[][] layerCopies = new Color[layers.length][];
         for (int layer = 0; layer < layers.length; layer++) {
-            layerCopies[layer] = layers[layer].clone();
+            if (keptLayers[layer] == null || keptStamps[layer] != layerStamps[layer]) {
+                keptLayers[layer] = layers[layer].clone();
+                keptStamps[layer] = layerStamps[layer];
+            }
+            layerCopies[layer] = keptLayers[layer];
         }
         return new LayerSnapshot(layerCopies, layerVisible.clone(), layerOpacityPercent.clone(), layerLabels.clone(), activeLayerCount, activeLayerIndex);
     }
 
     public synchronized void restore(LayerSnapshot snapshot) {
+        stampLayers();
         if (snapshot.layers().length != layers.length
                 || snapshot.visible().length != layerVisible.length
                 || snapshot.opacityPercent().length != layerOpacityPercent.length
@@ -268,6 +291,8 @@ public final class PixelCanvas {
 
         for (int layer = 0; layer < layers.length; layer++) {
             System.arraycopy(snapshot.layers()[layer], 0, layers[layer], 0, layers[layer].length);
+            keptLayers[layer] = snapshot.layers()[layer];
+            keptStamps[layer] = layerStamps[layer];
         }
         System.arraycopy(snapshot.visible(), 0, layerVisible, 0, layerVisible.length);
         System.arraycopy(snapshot.opacityPercent(), 0, layerOpacityPercent, 0, layerOpacityPercent.length);
@@ -286,6 +311,49 @@ public final class PixelCanvas {
 
     public synchronized int activeLayerIndex() {
         return activeLayerIndex;
+    }
+
+    /** 레이어의 그림이 바뀔 때마다 달라지는 번호. */
+    public synchronized int layerStamp(int layerIndex) {
+        return layerStamps[layerIndex];
+    }
+
+    private void stampLayers() {
+        for (int layer = 0; layer < layerStamps.length; layer++) {
+            layerStamps[layer] = ++layerStampCounter;
+        }
+    }
+
+    /** 이 레이어에 그린 것만 종이 위에 줄여 그린다. 긴 변이 size다. */
+    public synchronized java.awt.image.BufferedImage layerThumbnail(int layerIndex, int size) {
+        int longest = Math.max(width, height);
+        int columns = Math.max(1, width * size / longest);
+        int rows = Math.max(1, height * size / longest);
+        Color[] pixels = layers[layerIndex];
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(columns, rows, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < rows; y++) {
+            int fromY = y * height / rows;
+            int toY = Math.max(fromY + 1, (y + 1) * height / rows);
+            for (int x = 0; x < columns; x++) {
+                int fromX = x * width / columns;
+                int toX = Math.max(fromX + 1, (x + 1) * width / columns);
+                int red = 0;
+                int green = 0;
+                int blue = 0;
+                for (int sourceY = fromY; sourceY < toY; sourceY++) {
+                    for (int sourceX = fromX; sourceX < toX; sourceX++) {
+                        Color color = pixels[sourceY * width + sourceX];
+                        int rgb = (color == null ? backgroundColor : color).getRGB();
+                        red += (rgb >> 16) & 255;
+                        green += (rgb >> 8) & 255;
+                        blue += rgb & 255;
+                    }
+                }
+                int count = (toX - fromX) * (toY - fromY);
+                image.setRGB(x, y, red / count << 16 | green / count << 8 | blue / count);
+            }
+        }
+        return image;
     }
 
     public synchronized int layerLabel(int layerIndex) {
@@ -347,6 +415,7 @@ public final class PixelCanvas {
     }
 
     public synchronized boolean addLayer() {
+        stampLayers();
         if (activeLayerCount >= layers.length) {
             return false;
         }
@@ -356,6 +425,34 @@ public final class PixelCanvas {
         layerOpacityPercent[activeLayerCount] = 100;
         layerLabels[activeLayerCount] = nextAvailableLayerLabel();
         activeLayerIndex = activeLayerCount;
+        activeLayerCount++;
+        rebuildComposite();
+        version++;
+        Arrays.fill(tileVersions, version);
+        markAllTilesDirty();
+        return true;
+    }
+
+    /** 고른 레이어 바로 위에 새 레이어를 넣고 그것을 고른다. */
+    public synchronized boolean addLayerAboveActive() {
+        if (activeLayerCount >= layers.length) {
+            return false;
+        }
+
+        stampLayers();
+        int at = activeLayerIndex;
+        int moved = activeLayerCount - at;
+        int label = nextAvailableLayerLabel();
+        Color[] added = layers[activeLayerCount];
+        Arrays.fill(added, null);
+        System.arraycopy(layers, at, layers, at + 1, moved);
+        System.arraycopy(layerVisible, at, layerVisible, at + 1, moved);
+        System.arraycopy(layerOpacityPercent, at, layerOpacityPercent, at + 1, moved);
+        System.arraycopy(layerLabels, at, layerLabels, at + 1, moved);
+        layers[at] = added;
+        layerVisible[at] = true;
+        layerOpacityPercent[at] = 100;
+        layerLabels[at] = label;
         activeLayerCount++;
         rebuildComposite();
         version++;
@@ -383,6 +480,7 @@ public final class PixelCanvas {
     }
 
     public synchronized boolean moveLayerTo(int fromIndex, int toIndex) {
+        stampLayers();
         if (fromIndex < 0 || fromIndex >= activeLayerCount || toIndex < 0 || toIndex >= activeLayerCount || fromIndex == toIndex) {
             return false;
         }
@@ -423,6 +521,7 @@ public final class PixelCanvas {
     }
 
     public synchronized boolean deleteLayer(int layerIndex) {
+        stampLayers();
         if (activeLayerCount <= 1 || layerIndex < 0 || layerIndex >= activeLayerCount) {
             return false;
         }
@@ -502,6 +601,7 @@ public final class PixelCanvas {
     }
 
     private void swapLayers(int first, int second) {
+        stampLayers();
         Color[] colors = layers[first];
         layers[first] = layers[second];
         layers[second] = colors;
@@ -571,6 +671,14 @@ public final class PixelCanvas {
     }
 
     private void markDirtyTiles(int x, int y) {
+        if (supportsRgbSamples()) {
+            int tile = (y / 64) * blockWidth + x / 64;
+            if (changedSamples[tile] == null) changedSamples[tile] = new BitSet(4096);
+            changedSamples[tile].set((y % 64) * 64 + x % 64);
+            tileVersions[tile] = version;
+            dirtyTiles[tile] = true;
+            return;
+        }
         int panelX1 = mapMarginX + x * drawScale;
         int panelY1 = mapMarginY + y * drawScale;
         int panelX2 = panelX1 + drawScale - 1;
@@ -593,8 +701,46 @@ public final class PixelCanvas {
 
     private void markAllTilesDirty() {
         Arrays.fill(dirtyTiles, true);
+        Arrays.fill(changedSamples, null);
+        System.arraycopy(tileVersions, 0, sampleBaseVersions, 0, tileVersions.length);
     }
 
+    // One 128x128 RGB map stores 64x64 logical samples. Other layouts use full snapshots.
+    private boolean supportsRgbSamples() {
+        return mapSize == 128 && drawScale == 2 && mapMarginX == 0 && mapMarginY == 0
+                && width == blockWidth * 64 && height == blockHeight * 64;
+    }
+
+    public record RgbChanges(int[] offsets, Color[] colors) {}
+
+    // Renderer history is independent of the per-recipient delivery queue. A missed
+    // baseline, layer rebuild or large edit always falls back to a full snapshot.
+    public synchronized RgbChanges takeRgbChanges(int tileX, int tileY, int from, int to) {
+        if (!supportsRgbSamples()) return null;
+        int tile = tileY * blockWidth + tileX;
+        if (tileVersions[tile] != to) return null;
+        BitSet samples = changedSamples[tile];
+        int base = sampleBaseVersions[tile];
+        sampleBaseVersions[tile] = to;
+        if (samples == null) return null;
+        int count = samples.cardinality();
+        if (from != base || count == 0 || count > 256) {
+            samples.clear();
+            return null;
+        }
+        int[] offsets = new int[count];
+        Color[] colors = new Color[count];
+        int i = 0;
+        for (int s = samples.nextSetBit(0); s >= 0; s = samples.nextSetBit(s + 1)) {
+            int x = s % 64, y = s / 64;
+            offsets[i] = (y * 128 + x) * 2;
+            colors[i++] = compositePixels[(tileY * 64 + y) * width + tileX * 64 + x];
+        }
+        samples.clear();
+        return new RgbChanges(offsets, colors);
+    }
+
+    /** 레이어 배열은 다른 복사본과 같이 쓰므로 고치면 안 된다. */
     public record LayerSnapshot(Color[][] layers, boolean[] visible, int[] opacityPercent, int[] labels, int activeLayerCount, int activeLayerIndex) {
     }
 }

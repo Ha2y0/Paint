@@ -9,10 +9,11 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
-import org.ha2yo.paint.manager.InventorySnapshot;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public final class PaintPanelModeService {
@@ -22,11 +23,13 @@ public final class PaintPanelModeService {
     private final long clickCooldownMillis;
     private final String toolAction;
     private final double entityInteractionRange;
-    private final Map<UUID, InventorySnapshot> savedInventories = new HashMap<>();
+    private final InventoryVault vault;
+    private final Set<UUID> active = new HashSet<>();
     private final Map<UUID, Double> savedEntityInteractionRanges = new HashMap<>();
     private final Map<UUID, Long> lastClicks = new HashMap<>();
 
     public PaintPanelModeService(
+            InventoryVault vault,
             PaintPanelService panels,
             NamespacedKey previewActionKey,
             int toolSlot,
@@ -34,6 +37,7 @@ public final class PaintPanelModeService {
             String toolAction,
             double entityInteractionRange
     ) {
+        this.vault = vault;
         this.panels = panels;
         this.previewActionKey = previewActionKey;
         this.toolSlot = toolSlot;
@@ -43,21 +47,24 @@ public final class PaintPanelModeService {
     }
 
     public boolean contains(UUID playerId) {
-        return savedInventories.containsKey(playerId);
+        return active.contains(playerId);
     }
 
-    public void startIfNeeded(Player player, Runnable clearInventory) {
+    public void startIfNeeded(Player player) {
         UUID playerId = player.getUniqueId();
         if (!contains(playerId)) {
-            savedInventories.put(playerId, InventorySnapshot.capture(player));
+            active.add(playerId);
             saveEntityInteractionRange(player);
-            clearInventory.run();
+            vault.take(player, InventoryVault.Layer.PANEL);
         }
         ensureTool(player);
     }
 
     public void ensureTool(Player player) {
         applyEntityInteractionRange(player);
+        if (!vault.holds(player.getUniqueId(), InventoryVault.Layer.PANEL)) {
+            return;
+        }
         player.getInventory().setItem(toolSlot, toolItem());
         player.getInventory().setHeldItemSlot(toolSlot);
         player.updateInventory();
@@ -74,27 +81,18 @@ public final class PaintPanelModeService {
         }
     }
 
-    public void end(Player player, boolean restoreInventory) {
+    public void end(Player player) {
         UUID playerId = player.getUniqueId();
         clearPanel(playerId);
-        InventorySnapshot snapshot = savedInventories.remove(playerId);
+        active.remove(playerId);
         restoreEntityInteractionRange(player);
-        if (restoreInventory && snapshot != null) {
-            snapshot.restore(player);
-            player.updateInventory();
-        }
+        vault.giveBack(player, InventoryVault.Layer.PANEL);
     }
 
     public void clearAll() {
-        savedInventories.clear();
+        active.clear();
         savedEntityInteractionRanges.clear();
         lastClicks.clear();
-    }
-
-    public void putInventory(UUID playerId, InventorySnapshot snapshot) {
-        if (savedInventories.containsKey(playerId)) {
-            savedInventories.put(playerId, snapshot);
-        }
     }
 
     public boolean isTool(ItemStack item) {

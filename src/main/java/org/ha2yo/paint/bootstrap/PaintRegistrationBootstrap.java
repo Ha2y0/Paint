@@ -50,10 +50,14 @@ final class PaintRegistrationBootstrap {
                         panelRuntime.freeModeDraftWorkflow.onJoin(player);
                     }
                 },
-                panelRuntime.playerLifecycleWorkflow::onQuit
+                event -> {
+                    var id = event.getPlayer().getUniqueId();
+                    for (var canvas : canvasRuntime.canvasLifecycle.canvases()) canvas.forgetViewer(id);
+                    panelRuntime.playerLifecycleWorkflow.onQuit(event);
+                }
         ), c.plugin());
         if (c.plugin().getCommand("paint") != null) {
-            PaintCommand paintCommand = new PaintCommand(panelRuntime.paintCommandWorkflow);
+            PaintCommand paintCommand = new PaintCommand(panelRuntime.paintCommandWorkflow, c.plugin());
             c.plugin().getCommand("paint").setExecutor(paintCommand);
             c.plugin().getCommand("paint").setTabCompleter(paintCommand);
         }

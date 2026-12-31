@@ -11,7 +11,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.ha2yo.paint.Paint;
-import org.ha2yo.paint.manager.InventorySnapshot;
+import org.ha2yo.paint.service.InventoryVault;
 import org.ha2yo.paint.model.ExhibitFrameStyle;
 import org.ha2yo.paint.model.PaintArtwork;
 import org.ha2yo.paint.model.session.ArtworkPlacementCandidate;
@@ -43,8 +43,7 @@ public final class ArtworkPlacementModeService {
     private final long armDelayMillis;
     private final String previewAction;
     private final StartHooks startHooks;
-    private final InventoryCleaner inventoryCleaner;
-    private final InventoryRestorer inventoryRestorer;
+    private final InventoryVault vault;
     private final CandidateResolver candidateResolver;
     private final PreviewSpawner previewSpawner;
     private final Consumer<ArtworkPlacementSession> previewRemover;
@@ -61,8 +60,7 @@ public final class ArtworkPlacementModeService {
             long armDelayMillis,
             String previewAction,
             StartHooks startHooks,
-            InventoryCleaner inventoryCleaner,
-            InventoryRestorer inventoryRestorer,
+            InventoryVault vault,
             CandidateResolver candidateResolver,
             PreviewSpawner previewSpawner,
             Consumer<ArtworkPlacementSession> previewRemover,
@@ -78,8 +76,7 @@ public final class ArtworkPlacementModeService {
         this.armDelayMillis = armDelayMillis;
         this.previewAction = previewAction;
         this.startHooks = startHooks;
-        this.inventoryCleaner = inventoryCleaner;
-        this.inventoryRestorer = inventoryRestorer;
+        this.vault = vault;
         this.candidateResolver = candidateResolver;
         this.previewSpawner = previewSpawner;
         this.previewRemover = previewRemover;
@@ -90,10 +87,6 @@ public final class ArtworkPlacementModeService {
 
     public boolean contains(UUID playerId) {
         return sessions.contains(playerId);
-    }
-
-    public void putInventory(UUID playerId, InventorySnapshot snapshot) {
-        sessions.putInventory(playerId, snapshot);
     }
 
     public void start(Player player, PaintArtwork artwork, int width, int height, ExhibitFrameStyle frameStyle) {
@@ -116,6 +109,7 @@ public final class ArtworkPlacementModeService {
             Consumer<ExhibitFrameStyle> frameStyleHandler,
             Consumer<Player> frameSelectionEndHandler
     ) {
+        startHooks.beforeStart(player);
         UUID playerId = player.getUniqueId();
         sessions.put(
                 playerId,
@@ -128,17 +122,19 @@ public final class ArtworkPlacementModeService {
     }
 
     public void giveTool(Player player) {
-        sessions.captureInventoryIfAbsent(player);
-        inventoryCleaner.clear(player);
+        vault.take(player, InventoryVault.Layer.ARTWORK_PLACEMENT);
         ensureTool(player);
     }
 
     public void ensureTool(Player player) {
+        if (!vault.holds(player.getUniqueId(), InventoryVault.Layer.ARTWORK_PLACEMENT)) {
+            return;
+        }
         ArtworkPlacementSession session = sessions.get(player.getUniqueId());
         boolean frameSelectionOnly = session != null && session.frameSelectionOnly();
         player.getInventory().setItem(toolSlot, placementTool(frameSelectionOnly));
         if (frameSelectionOnly && !isFrameMaterial(player.getInventory().getItem(FRAME_MATERIAL_SLOT))) {
-            player.getInventory().setItem(FRAME_MATERIAL_SLOT, new ItemStack(DEFAULT_FRAME_MATERIAL));
+            player.getInventory().setItem(FRAME_MATERIAL_SLOT, InventoryVault.marked(DEFAULT_FRAME_MATERIAL));
         }
         player.getInventory().setHeldItemSlot(toolSlot);
         player.updateInventory();
@@ -291,8 +287,7 @@ public final class ArtworkPlacementModeService {
     }
 
     public void restoreInventory(Player player) {
-        InventorySnapshot snapshot = sessions.removeInventory(player.getUniqueId());
-        inventoryRestorer.restore(player, snapshot);
+        vault.giveBack(player, InventoryVault.Layer.ARTWORK_PLACEMENT);
     }
 
     public void clearSessions() {
@@ -303,10 +298,6 @@ public final class ArtworkPlacementModeService {
         frameStyleHandlers.clear();
         frameSelectionEndHandlers.clear();
         frameRightClickTimes.clear();
-    }
-
-    public void clearInventories() {
-        sessions.clearInventories();
     }
 
     public void syncVisibility(Player viewer) {
@@ -415,16 +406,6 @@ public final class ArtworkPlacementModeService {
     @FunctionalInterface
     public interface StartHooks {
         void beforeStart(Player player);
-    }
-
-    @FunctionalInterface
-    public interface InventoryCleaner {
-        void clear(Player player);
-    }
-
-    @FunctionalInterface
-    public interface InventoryRestorer {
-        void restore(Player player, InventorySnapshot snapshot);
     }
 
     @FunctionalInterface

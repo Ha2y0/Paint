@@ -65,7 +65,11 @@ public record ArtworkPreviewSession(
         }
     }
 
+    /** 검색 결과가 없으면 null. */
     public PaintArtwork selectedArtwork() {
+        if (artworks.isEmpty()) {
+            return null;
+        }
         return artworks.get(Math.max(0, Math.min(selectedIndex, artworks.size() - 1)));
     }
 

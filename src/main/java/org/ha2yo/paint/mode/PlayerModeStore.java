@@ -1,7 +1,5 @@
 package org.ha2yo.paint.mode;
 
-import org.bukkit.entity.Player;
-import org.ha2yo.paint.manager.InventorySnapshot;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,7 +9,6 @@ import java.util.HashMap;
 
 public final class PlayerModeStore<S> {
     private final Map<UUID, S> sessions = new HashMap<>();
-    private final Map<UUID, InventorySnapshot> inventories = new HashMap<>();
 
     public boolean contains(UUID playerId) {
         return sessions.containsKey(playerId);
@@ -49,19 +46,4 @@ public final class PlayerModeStore<S> {
         sessions.clear();
     }
 
-    public void captureInventoryIfAbsent(Player player) {
-        inventories.computeIfAbsent(player.getUniqueId(), ignored -> InventorySnapshot.capture(player));
-    }
-
-    public void putInventory(UUID playerId, InventorySnapshot snapshot) {
-        inventories.put(playerId, snapshot);
-    }
-
-    public InventorySnapshot removeInventory(UUID playerId) {
-        return inventories.remove(playerId);
-    }
-
-    public void clearInventories() {
-        inventories.clear();
-    }
 }

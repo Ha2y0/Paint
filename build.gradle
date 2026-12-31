@@ -1,6 +1,6 @@
 plugins {
     id 'java-library'
-    id 'xyz.jpenilla.run-paper' version '3.0.2'
+    id 'xyz.jpenilla.run-paper' version '3.1.0'
 }
 
 repositories {
@@ -11,17 +11,25 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'io.papermc.paper:paper-api:1.21.10-R0.1-SNAPSHOT'
+    // Virtual screen frames use the same Paper revision as the server.
+    def server = file(findProperty('paperServerJar') ?: 'E:/Minecraft Server/26.3/PixelPainter/versions/26.3/paper-26.3.jar')
+    compileOnly files(server)
+    // Provided by Paper. No client or bundled Netty dependency.
+    compileOnly fileTree(new File(server.parentFile.parentFile.parentFile,'libraries/io/netty')) {
+        include 'netty-transport/**/*.jar', 'netty-common/**/*.jar', 'netty-buffer/**/*.jar'
+    }
+    compileOnly fileTree(new File(server.parentFile.parentFile.parentFile,'libraries/com/mojang/datafixerupper')) { include '**/*.jar' }
+    compileOnly 'io.papermc.paper:paper-api:26.3.build.+'
 }
 
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(21)
+        languageVersion = JavaLanguageVersion.of(25)
     }
 }
 
 tasks.named('runServer') {
-    minecraftVersion '1.21.10'
+    minecraftVersion '26.3'
     jvmArgs '-Xms2G', '-Xmx2G'
 }
 
@@ -35,5 +43,5 @@ tasks.named('processResources') {
 
 tasks.jar{
     archiveFileName = "Paint-${project.version}.jar"
-    destinationDirectory = file('E:\\Minecraft Server\\1.21.8\\Pixel Painter\\plugins')
+    destinationDirectory = file(findProperty('pluginsDir') ?: 'E:\\Minecraft Server\\26.3\\PixelPainter\\plugins')
 }

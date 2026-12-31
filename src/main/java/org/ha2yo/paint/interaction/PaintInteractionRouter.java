@@ -345,6 +345,11 @@ public final class PaintInteractionRouter {
             facade.confirmPalettePlacement(player);
             return;
         }
+        if (facade.isManualStationPlacementActive(player.getUniqueId())) {
+            // 같은 클릭이 onCanvasFrameUse 로 이어진다. 놓는 것은 거기서 한 번만 한다.
+            event.setCancelled(true);
+            return;
+        }
         if (!facade.isArtworkPlacementModeActive(player.getUniqueId())) {
             return;
         }
@@ -354,6 +359,24 @@ public final class PaintInteractionRouter {
         }
         facade.confirmArtworkPlacement(player);
     }
+    /** 무언가를 놓거나 치우는 중이면 클릭은 그쪽 것이다. */
+    public boolean claimsPaletteClick(Player player) {
+        UUID playerId = player.getUniqueId();
+        return facade.isCanvasPlacementModeActive(playerId)
+                || facade.isArtworkPlacementModeActive(playerId)
+                || facade.isPalettePlacementModeActive(playerId)
+                || facade.isManualStationPlacementActive(playerId)
+                || facade.isExhibitRemovalModeActive(playerId)
+                || facade.isPaintPanelModeActive(playerId);
+    }
+
+    /** 갤러리, 조작판, 레이어 창을 바라보는 중인가. */
+    public boolean isLookingAtBoard(Player player) {
+        return facade.isLookingArtworkPreview(player)
+                || facade.isLookingPaintPanel(player)
+                || facade.getLookedLayerControl(player) != null;
+    }
+
     public void onCanvasFrameUse(PlayerInteractEntityEvent event) {
         Player player = event.getPlayer();
         if (!facade.isPrimaryUseHand(event.getHand(), player)) {
@@ -380,6 +403,10 @@ public final class PaintInteractionRouter {
         if (facade.isPalettePlacementModeActive(player.getUniqueId())) {
             event.setCancelled(true);
             facade.confirmPalettePlacement(player);
+            return;
+        }
+        if (facade.handleManualStationPlacementInteract(player, Action.RIGHT_CLICK_AIR)) {
+            event.setCancelled(true);
             return;
         }
         if (facade.isPaintPanelModeActive(player.getUniqueId())) {
