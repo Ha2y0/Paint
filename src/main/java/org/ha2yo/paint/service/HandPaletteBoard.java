@@ -31,9 +31,6 @@ final class HandPaletteBoard implements PaintHandPalette {
     private static final float STRIP_Y = 56.0F;
     private static final int RECENT = 9;
     private static final int FIRST = 4;
-    /** 판을 바라보는 것으로 치는 가장자리 밖 여유(픽셀)와, 벗어나도 봐주는 시간(틱). */
-    private static final float EDGE = 10.0F;
-    private static final int GRACE = 10;
 
     private final Plugin plugin;
     private final Player player;
@@ -60,7 +57,6 @@ final class HandPaletteBoard implements PaintHandPalette {
     private long clicked;
     private int presses;
     private int press;
-    private int away;
 
     HandPaletteBoard(Plugin plugin, Player player, Extra extra, IntSupplier color, IntConsumer choose, IntSupplier size, IntConsumer resize) {
         this.plugin = plugin;
@@ -105,10 +101,6 @@ final class HandPaletteBoard implements PaintHandPalette {
         return true;
     }
 
-    boolean covers() {
-        return !shown.isEmpty() && away < GRACE;
-    }
-
     @Override
     public void tick(Room room) {
         Location eye = player.getEyeLocation();
@@ -135,9 +127,6 @@ final class HandPaletteBoard implements PaintHandPalette {
             zone = null;
         }
         press = presses;
-        float[] at = aim(way);
-        boolean over = at != null && at[0] >= -EDGE && at[1] >= -EDGE && at[0] < w + EDGE && at[1] < H + EDGE;
-        away = over || zone != null ? 0 : away + 1;
         if (pressed && touch(way)) {
             changed = true;
         }
@@ -189,7 +178,6 @@ final class HandPaletteBoard implements PaintHandPalette {
         }
         stood = null;
         now = -1;
-        away = 0;
         shown.forEach(display -> player.showEntity(plugin, display));
     }
 

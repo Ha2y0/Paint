@@ -370,13 +370,6 @@ public final class PaintInteractionRouter {
                 || facade.isPaintPanelModeActive(playerId);
     }
 
-    /** 갤러리, 조작판, 레이어 창을 바라보는 중인가. */
-    public boolean isLookingAtBoard(Player player) {
-        return facade.isLookingArtworkPreview(player)
-                || facade.isLookingPaintPanel(player)
-                || facade.getLookedLayerControl(player) != null;
-    }
-
     public void onCanvasFrameUse(PlayerInteractEntityEvent event) {
         Player player = event.getPlayer();
         if (!facade.isPrimaryUseHand(event.getHand(), player)) {

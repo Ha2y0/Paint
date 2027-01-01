@@ -214,7 +214,8 @@ public final class PaintPanelService {
             clearTooltip(playerId);
             return;
         }
-        HoverTarget target = lookedTarget(player, maxDistance);
+        // 손 팔레트를 든 동안은 뒤에 있는 버튼이 눌리지 않으므로 이름도 띄우지 않는다.
+        HoverTarget target = plugin.handPalettes() != null && plugin.handPalettes().hit(player) ? null : lookedTarget(player, maxDistance);
         if (target == null || target.click().tooltip().isBlank()) {
             clearTooltip(playerId);
             return;

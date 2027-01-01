@@ -140,12 +140,10 @@ public final class PaintApplication {
         if (plugin.handPalettes() != null && plugin.handPalettes().interact(event)) return;
         interactionRouter().onCanvasClick(event);
     }
-    /** 세워진 판이 있거나 다른 작업 중이면 손 팔레트는 비켜선다. 갤러리 같은 판은 손 팔레트가 가리고 있지 않을 때만이다. */
+    /** 세워진 팔레트가 있거나 다른 작업 중이면 손 팔레트는 비켜선다. 갤러리나 조작판을 바라볼 때는 그대로 열린다. */
     public boolean handPaletteYields(org.bukkit.entity.Player player) {
         return runtime().canvas().paletteBoards != null && runtime().canvas().paletteBoards.hasBoard(player.getUniqueId())
-                || interactionRouter().claimsPaletteClick(player)
-                || interactionRouter().isLookingAtBoard(player)
-                && (plugin.handPalettes() == null || !plugin.handPalettes().covers(player));
+                || interactionRouter().claimsPaletteClick(player);
     }
     public void onCanvasFrameHit(EntityDamageByEntityEvent event) {
         if (plugin.handPalettes() != null && event.getDamager() instanceof org.bukkit.entity.Player player && plugin.handPalettes().hit(player)) { event.setCancelled(true); return; }

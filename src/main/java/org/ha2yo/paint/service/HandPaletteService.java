@@ -135,12 +135,6 @@ public final class HandPaletteService implements Listener {
         return palette(player.getInventory().getItemInMainHand()) && hand(player);
     }
 
-    /** 떠 있는 손 팔레트를 바라보고 있는가. 그 뒤에 있는 것은 가려진 것으로 친다. */
-    public boolean covers(Player player) {
-        HandPaletteBoard board = boards.get(player.getUniqueId());
-        return board != null && board.covers();
-    }
-
     /** 세워진 판이 있으면 그 판을 쓴다. 게임이 맡은 판은 언제나 손 팔레트다. */
     private boolean hand(Player player) {
         return mode(player.getUniqueId()) == PaintPaletteMode.HAND
