@@ -90,7 +90,7 @@ public final class PaintPanelService {
                 new PanelButton(confirmRemove ? "OK?" : "DEL", "CANVAS", PaintMenuService.MenuAction.REMOVE, confirmRemove ? DELETE_CONFIRM_BUTTON_COLOR : DELETE_BUTTON_COLOR),
                 new PanelButton("EXIT", "PANEL", PaintMenuService.MenuAction.CANCEL, EXIT_BUTTON_COLOR)
         };
-        BufferedImage[] tiles = LegacyLook.MENU.on(plugin, playerId) ? null : MenuBoardPainter.mainMenu(confirmRemove);
+        BufferedImage[] tiles = LegacyLook.MENU.on() ? null : MenuBoardPainter.mainMenu(confirmRemove);
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(world, buttons.length);
         try {
             for (int col = 0; col < buttons.length; col++) {
@@ -134,7 +134,7 @@ public final class PaintPanelService {
                 new PanelButton("MAKE", width + "x" + height, PaintMenuService.MenuAction.CREATE_CANVAS, new Color(68, 116, 154)),
                 new PanelButton("BACK", "MENU", PaintMenuService.MenuAction.BACK, new Color(126, 82, 62))
         };
-        BufferedImage[] tiles = LegacyLook.MENU.on(plugin, playerId) ? null : MenuBoardPainter.canvasSize(width, height);
+        BufferedImage[] tiles = LegacyLook.MENU.on() ? null : MenuBoardPainter.canvasSize(width, height);
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(world, buttons.length);
         try {
             for (int col = 0; col < buttons.length; col++) {
@@ -178,7 +178,7 @@ public final class PaintPanelService {
         };
         int columns = vertical ? 1 : buttons.length;
         int rows = vertical ? buttons.length : 1;
-        BufferedImage[] tiles = LegacyLook.MENU.on(plugin, playerId) ? null : MenuBoardPainter.station(confirmRemove);
+        BufferedImage[] tiles = LegacyLook.MENU.on() ? null : MenuBoardPainter.station(confirmRemove);
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(world, buttons.length);
         try {
             for (int index = 0; index < buttons.length; index++) {

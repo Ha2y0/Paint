@@ -7,7 +7,6 @@ import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -37,31 +36,26 @@ public final class HandPaletteService implements Listener {
     private final PaintService paint;
     private final Map<UUID, Integer> brushRadii;
     private final Predicate<Player> yields;
-    private final PaintPaletteMode usual;
     private final NamespacedKey toolKey;
     private final NamespacedKey seen;
     private final NamespacedKey held;
-    private final NamespacedKey choice;
     private final Map<UUID, PaintPaletteMode> modes = new HashMap<>();
     private final Map<UUID, HandPaletteBoard> boards = new HashMap<>();
     private final Map<UUID, HandPaletteBoard> games = new HashMap<>();
 
     public HandPaletteService(Plugin plugin, PaintService paint, NamespacedKey toolKey, Map<UUID, Integer> brushRadii,
-                              Predicate<Player> yields, PaintPaletteMode usual) {
+                              Predicate<Player> yields) {
         this.plugin = plugin;
         this.paint = paint;
         this.toolKey = toolKey;
         this.brushRadii = brushRadii;
         this.yields = yields;
-        this.usual = usual;
         this.seen = new NamespacedKey(plugin, Tool.PALETTE.itemModel());
         this.held = new NamespacedKey(plugin, "palette_held");
-        this.choice = new NamespacedKey(plugin, "palette_mode");
     }
 
     public void start() {
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
-        plugin.getServer().getOnlinePlayers().forEach(this::recall);
         plugin.getServer().getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
     }
 
@@ -73,19 +67,19 @@ public final class HandPaletteService implements Listener {
     }
 
     public PaintPaletteMode mode(UUID playerId) {
-        return games.containsKey(playerId) ? PaintPaletteMode.HAND : modes.getOrDefault(playerId, usual);
+        if (games.containsKey(playerId)) {
+            return PaintPaletteMode.HAND;
+        }
+        PaintPaletteMode own = modes.get(playerId);
+        return own != null ? own : LegacyLook.PALETTE.on() ? PaintPaletteMode.BOARD : PaintPaletteMode.HAND;
     }
 
-    /** 게임이 맡은 플레이어의 모드는 바꾸지 않는다. */
+    /** 다른 플러그인이 한 사람만 바꿀 때 쓴다. 나가면 서버 설정으로 돌아간다. 게임이 맡은 플레이어의 모드는 바꾸지 않는다. */
     public boolean mode(UUID playerId, PaintPaletteMode mode) {
         if (games.containsKey(playerId)) {
             return false;
         }
         modes.put(playerId, mode);
-        Player player = plugin.getServer().getPlayer(playerId);
-        if (player != null) {
-            player.getPersistentDataContainer().set(choice, PersistentDataType.STRING, mode.name());
-        }
         if (mode == PaintPaletteMode.BOARD) {
             shut(playerId);
         }
@@ -143,21 +137,6 @@ public final class HandPaletteService implements Listener {
     private boolean hand(Player player) {
         return mode(player.getUniqueId()) == PaintPaletteMode.HAND
                 && (games.containsKey(player.getUniqueId()) || !yields.test(player));
-    }
-
-    /** 직접 고른 모드는 재접속해도 남는다. */
-    private void recall(Player player) {
-        String kept = player.getPersistentDataContainer().get(choice, PersistentDataType.STRING);
-        for (PaintPaletteMode mode : PaintPaletteMode.values()) {
-            if (mode.name().equals(kept)) {
-                modes.put(player.getUniqueId(), mode);
-            }
-        }
-    }
-
-    @EventHandler
-    public void onJoin(PlayerJoinEvent event) {
-        recall(event.getPlayer());
     }
 
     @EventHandler

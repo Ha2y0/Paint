@@ -13,12 +13,12 @@ public final class Paint extends JavaPlugin {
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        org.ha2yo.paint.service.LegacyLook.load(this);
         application = new PaintApplication(this);
         application.enable();
         handPalettes = new org.ha2yo.paint.service.HandPaletteService(this, application.paintService(), application.runtime().core().toolKey,
                 application.runtime().drawing().brushRadii,
-                application::handPaletteYields,
-                org.ha2yo.paint.api.PaintPaletteMode.HAND);
+                application::handPaletteYields);
         ((org.ha2yo.paint.runtime.DefaultPaintService) application.paintService()).handPalettes(handPalettes);
         handPalettes.start();
     }

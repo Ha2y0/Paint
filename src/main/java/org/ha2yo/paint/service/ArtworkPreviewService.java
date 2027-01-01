@@ -129,7 +129,7 @@ public final class ArtworkPreviewService {
         ReusableMapPoolService.MapLease mapLease = reusableMaps.acquire(world, BOARD_WIDTH * BOARD_HEIGHT);
         int mapIndex = 0;
         try {
-            boolean legacy = LegacyLook.GALLERY.on(plugin, playerId);
+            boolean legacy = LegacyLook.GALLERY.on();
             String searchText = searchBarText(searchQuery);
             Map<Integer, File> late = new HashMap<>();
             GalleryBoardPainter.Board drawn = legacy ? null

@@ -46,16 +46,16 @@ public final class PaintCommand implements TabExecutor {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length > 0 && args[0].equalsIgnoreCase("legacy") && sender.hasPermission("paint.admin")) {
+            handleLegacyCommand(sender, label, args);
+            return true;
+        }
         if (!(sender instanceof Player player)) {
             sender.sendMessage("플레이어만 이 명령어를 사용할 수 있습니다.");
             return true;
         }
         if (!player.hasPermission("paint.use")) {
             player.sendMessage(ChatColor.RED + "Paint 명령어를 사용할 수 없습니다.");
-            return true;
-        }
-        if (args.length > 0 && args[0].equalsIgnoreCase("legacy")) {
-            handleLegacyCommand(player, label, args);
             return true;
         }
         boolean freeMode = controller.isFreeMode(player);
@@ -111,16 +111,16 @@ public final class PaintCommand implements TabExecutor {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 2 && args[0].equalsIgnoreCase("legacy") && sender.hasPermission("paint.use")) {
-            return filter(LEGACY_PARTS, args[1]);
-        }
         if (sender instanceof Player player) {
             if (!controller.canUseAdminPaintCommands(player)) {
-                return args.length == 1 && player.hasPermission("paint.use") ? filter(List.of("legacy"), args[0]) : List.of();
+                return List.of();
             }
         }
         if (args.length == 1) {
             return filter(ROOT_SUBCOMMANDS, args[0]);
+        }
+        if (args.length == 2 && "legacy".equalsIgnoreCase(args[0])) {
+            return filter(LEGACY_PARTS, args[1]);
         }
         if (args.length == 2 && "gallery".equalsIgnoreCase(args[0])) {
             return filter(controller.artworkOwnerNames(), args[1]);
@@ -145,26 +145,21 @@ public final class PaintCommand implements TabExecutor {
         return List.of();
     }
 
-    /** 예전 모습과 새 모습을 오간다. 부분을 적으면 그 부분만, 안 적으면 모두 바꾼다. */
-    private void handleLegacyCommand(Player player, String label, String[] args) {
-        java.util.UUID id = player.getUniqueId();
+    /** 서버 전체의 예전 모습과 새 모습을 오간다. 부분을 적으면 그 부분만, 안 적으면 모두 바꾼다. */
+    private void handleLegacyCommand(CommandSender sender, String label, String[] args) {
         String word = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "";
         if (!word.isEmpty() && !LEGACY_PARTS.contains(word)) {
-            player.sendMessage(ChatColor.YELLOW + "/" + label + " legacy [palette|gallery|layer|menu]" + ChatColor.GRAY + " - 예전 모습 켜고 끄기");
+            sender.sendMessage(ChatColor.YELLOW + "/" + label + " legacy [palette|gallery|layer|menu]" + ChatColor.GRAY + " - 서버 전체의 예전 모습 켜고 끄기");
             return;
         }
-        boolean legacy = word.isEmpty() ? !LEGACY_PARTS.stream().allMatch(part -> isLegacy(id, part)) : !isLegacy(id, word);
-        for (String part : word.isEmpty() ? LEGACY_PARTS : List.of(word)) {
-            if (isLegacy(id, part) == legacy) {
-                continue;
-            }
-            if (!setLegacy(player, part, legacy)) {
-                player.sendMessage(ChatColor.YELLOW + "지금 게임에서는 손 팔레트만 쓸 수 있습니다.");
-                if (!word.isEmpty()) {
-                    return;
-                }
+        List<LegacyLook> parts = word.isEmpty() ? List.of(LegacyLook.values()) : List.of(LegacyLook.valueOf(word.toUpperCase(Locale.ROOT)));
+        boolean legacy = !parts.stream().allMatch(LegacyLook::on);
+        for (LegacyLook part : parts) {
+            if (part.on() != legacy) {
+                setLegacy(part, legacy);
             }
         }
+        LegacyLook.save(plugin);
         String name = switch (word) {
             case "palette" -> "팔레트";
             case "gallery" -> "갤러리";
@@ -172,44 +167,37 @@ public final class PaintCommand implements TabExecutor {
             case "menu" -> "메뉴";
             default -> "팔레트, 갤러리, 레이어 판, 메뉴";
         };
-        player.sendMessage(ChatColor.GREEN + name + ": " + (legacy ? "예전 모습" : "새 모습"));
+        sender.sendMessage(ChatColor.GREEN + name + ": " + (legacy ? "예전 모습" : "새 모습") + ChatColor.GRAY + " (서버 전체)");
     }
 
-    private boolean isLegacy(java.util.UUID id, String part) {
-        return switch (part) {
-            case "palette" -> plugin.paintService().paletteMode(id) == PaintPaletteMode.BOARD;
-            case "gallery" -> LegacyLook.GALLERY.on(plugin, id);
-            case "layer" -> LegacyLook.LAYER.on(plugin, id);
-            default -> LegacyLook.MENU.on(plugin, id);
-        };
-    }
-
-    private boolean setLegacy(Player player, String part, boolean legacy) {
+    /** 이미 떠 있는 것도 바로 바꾼다. */
+    private void setLegacy(LegacyLook part, boolean legacy) {
         var runtime = plugin.application().runtime();
-        switch (part) {
-            case "palette" -> {
-                if (!plugin.paintService().setPaletteMode(player.getUniqueId(), legacy ? PaintPaletteMode.BOARD : PaintPaletteMode.HAND)) {
-                    return false;
+        List<Player> online = List.copyOf(plugin.getServer().getOnlinePlayers());
+        if (part == LegacyLook.PALETTE) {
+            // 게임이 손 팔레트를 맡은 사람은 모드가 그대로다.
+            java.util.Map<Player, PaintPaletteMode> before = new java.util.HashMap<>();
+            online.forEach(player -> before.put(player, plugin.paintService().paletteMode(player.getUniqueId())));
+            part.set(legacy);
+            for (Player player : online) {
+                if (plugin.paintService().paletteMode(player.getUniqueId()) == before.get(player)) {
+                    continue;
                 }
                 if (!legacy) {
                     runtime.canvas().paletteWorkflow.removeBoard(player.getUniqueId());
                 }
                 runtime.panel().manualStationWorkflow.onPaletteModeChanged(player);
             }
-            case "gallery" -> {
-                LegacyLook.GALLERY.set(plugin, player, legacy);
-                runtime.artwork().artworkGalleries.redraw(player);
-            }
-            case "layer" -> {
-                LegacyLook.LAYER.set(plugin, player, legacy);
-                runtime.canvas().layerWorkflow.redraw(player.getUniqueId());
-            }
-            default -> {
-                LegacyLook.MENU.set(plugin, player, legacy);
-                runtime.panel().paintPanels.redraw(player.getUniqueId());
+            return;
+        }
+        part.set(legacy);
+        for (Player player : online) {
+            switch (part) {
+                case GALLERY -> runtime.artwork().artworkGalleries.redraw(player);
+                case LAYER -> runtime.canvas().layerWorkflow.redraw(player.getUniqueId());
+                default -> runtime.panel().paintPanels.redraw(player.getUniqueId());
             }
         }
-        return true;
     }
 
     private void handleNewCommand(Player player, String label, String[] args) {

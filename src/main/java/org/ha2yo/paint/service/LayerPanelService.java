@@ -104,7 +104,7 @@ public final class LayerPanelService {
     }
 
     public void update(PlayerCanvas canvas) {
-        if (!LegacyLook.LAYER.on(plugin, canvas.ownerId())) {
+        if (!LegacyLook.LAYER.on()) {
             if (!boards.has(canvas.ownerId())) {
                 remove(canvas.ownerId());
             }
