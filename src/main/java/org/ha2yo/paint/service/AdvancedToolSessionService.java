@@ -1,7 +1,6 @@
 package org.ha2yo.paint.service;
 
 import org.ha2yo.paint.model.session.SelectionRegion;
-import org.ha2yo.paint.model.PixelPoint;
 import org.ha2yo.paint.model.session.ShapeHold;
 import org.ha2yo.paint.model.tool.Tool;
 import org.ha2yo.paint.renderer.PixelMapRenderer;
@@ -13,18 +12,6 @@ import java.util.Map;
 import java.util.UUID;
 
 public final class AdvancedToolSessionService {
-    public record BrushCursor(PixelPoint point, Tool tool, int size, PixelMapRenderer.PreviewOverlay overlay) {}
-    private final Map<UUID, BrushCursor> cursors = new HashMap<>();
-
-    public BrushCursor cursor(UUID id) {
-        return cursors.get(id);
-    }
-
-    public void setCursor(UUID id, BrushCursor cursor) {
-        if (cursor == null) cursors.remove(id);
-        else cursors.put(id, cursor);
-    }
-
     private final Map<UUID, ShapeHold> activeShapeHolds = new HashMap<>();
     private final Map<UUID, Tool> pendingAdvancedShapeHolds = new HashMap<>();
     private final Map<UUID, SelectionRegion> selectionRegions = new HashMap<>();
@@ -32,7 +19,6 @@ public final class AdvancedToolSessionService {
     private int advancedPreviewVersion;
 
     public void clearAll() {
-        cursors.clear();
         activeShapeHolds.clear();
         pendingAdvancedShapeHolds.clear();
         selectionRegions.clear();
@@ -40,7 +26,6 @@ public final class AdvancedToolSessionService {
     }
 
     public void removePlayer(UUID playerId) {
-        cursors.remove(playerId);
         activeShapeHolds.remove(playerId);
         pendingAdvancedShapeHolds.remove(playerId);
         selectionRegions.remove(playerId);
@@ -48,7 +33,6 @@ public final class AdvancedToolSessionService {
     }
 
     public void removeCanvas(UUID canvasId) {
-        cursors.remove(canvasId);
         activeShapeHolds.entrySet().removeIf(entry -> entry.getValue().canvasId().equals(canvasId));
         pendingAdvancedShapeHolds.remove(canvasId);
         selectionRegions.entrySet().removeIf(entry -> entry.getValue().canvasId().equals(canvasId));

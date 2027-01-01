@@ -81,6 +81,9 @@ final class HandPaletteBoard implements PaintHandPalette {
     @Override
     public void remember(int used) {
         Used one = new Used(used, extra.note());
+        if (!recent.isEmpty() && recent.getFirst().equals(one)) {
+            return;
+        }
         recent.remove(one);
         recent.addFirst(one);
         if (recent.size() > RECENT) {

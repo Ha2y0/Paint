@@ -42,6 +42,7 @@ public final class PaintingInteractionWorkflowService {
     private final Consumer<PlayerCanvas> canvasMapSender;
     private final BiConsumer<UUID, Color> paletteColorUpdater;
     private final Consumer<PlayerCanvas> layerDisplayUpdater;
+    private final BiConsumer<Player, Color> usedColorRecorder;
 
     public PaintingInteractionWorkflowService(
             DrawingService drawingService,
@@ -57,7 +58,8 @@ public final class PaintingInteractionWorkflowService {
             Function<Player, Tool> selectedTool,
             Consumer<PlayerCanvas> canvasMapSender,
             BiConsumer<UUID, Color> paletteColorUpdater,
-            Consumer<PlayerCanvas> layerDisplayUpdater
+            Consumer<PlayerCanvas> layerDisplayUpdater,
+            BiConsumer<Player, Color> usedColorRecorder
     ) {
         this.drawingService = drawingService;
         this.drawingSessions = drawingSessions;
@@ -73,6 +75,7 @@ public final class PaintingInteractionWorkflowService {
         this.canvasMapSender = canvasMapSender;
         this.paletteColorUpdater = paletteColorUpdater;
         this.layerDisplayUpdater = layerDisplayUpdater;
+        this.usedColorRecorder = usedColorRecorder;
     }
 
     public void paintForActivePlayers(Iterable<? extends Player> players) {
@@ -128,7 +131,9 @@ public final class PaintingInteractionWorkflowService {
             case REDO -> redo(canvas);
             case BUCKET -> {
                 drawingInteractions.pushUndo(canvas);
-                drawingService.floodFill(canvas.pixelCanvas(), look.point(), selectedColors.getOrDefault(playerId, Color.BLACK));
+                Color fill = selectedColors.getOrDefault(playerId, Color.BLACK);
+                drawingService.floodFill(canvas.pixelCanvas(), look.point(), fill);
+                usedColorRecorder.accept(player, fill);
                 canvasMapSender.accept(canvas);
                 playToolSound(player, Sound.ITEM_BUCKET_EMPTY, 0.8F, 1.05F);
                 clearStrokeState(playerId);
@@ -168,6 +173,7 @@ public final class PaintingInteractionWorkflowService {
                 look.v(),
                 look.distance()
         );
+        usedColorRecorder.accept(player, color);
         canvasMapSender.accept(look.canvas());
     }
 

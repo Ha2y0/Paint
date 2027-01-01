@@ -44,7 +44,7 @@ def files():
         out[f"assets/paint/models/item/hand_palette_size_{n + 1}.json"] = model("hand_palette_strip", whole([x / 32, y / 16, (x + 110) / 32, (y + 22) / 16]))
         out[f"assets/paint/items/hand_palette_size_{n + 1}.json"] = item(f"hand_palette_size_{n + 1}")
     # 핫바에서는 그대로 보이고, 손에 들면 판을 가리므로 안 보인다.
-    out["assets/paint/items/palette_held.json"] = dump({"model": {"type": "minecraft:select", "property": "minecraft:display_context", "cases": [{"when": ["gui", "ground", "fixed"], "model": {"type": "minecraft:model", "model": "paint:item/palette"}}], "fallback": {"type": "minecraft:empty"}}})
+    out["assets/paint/items/palette_held.json"] = dump({"model": {"type": "minecraft:select", "property": "minecraft:display_context", "cases": [{"when": ["gui", "ground", "fixed", "thirdperson_righthand", "thirdperson_lefthand"], "model": {"type": "minecraft:model", "model": "paint:item/palette"}}], "fallback": {"type": "minecraft:empty"}}})
     return out
 
 

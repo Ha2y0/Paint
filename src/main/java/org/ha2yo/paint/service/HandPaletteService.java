@@ -101,6 +101,14 @@ public final class HandPaletteService implements Listener {
         }
     }
 
+    /** 캔버스에 쓴 색을 최근 색에 넣는다. 게임이 맡은 판은 게임이 직접 넣는다. */
+    public void used(Player player, Color color) {
+        UUID id = player.getUniqueId();
+        if (color != null && !games.containsKey(id)) {
+            boards.computeIfAbsent(id, one -> board(player, new HandPaletteLook())).remember(color.getRGB() & 0xFFFFFF);
+        }
+    }
+
     /** 손 팔레트로 받은 클릭이면 true. 이때 Paint의 다른 처리는 하지 않는다. */
     public boolean interact(PlayerInteractEvent event) {
         if (!hit(event.getPlayer())) {
@@ -143,6 +151,8 @@ public final class HandPaletteService implements Listener {
     public void onQuit(PlayerQuitEvent event) {
         release(event.getPlayer().getUniqueId());
         shut(event.getPlayer().getUniqueId());
+        // 다시 들어오면 플레이어 객체가 달라서 옛 판을 쓸 수 없다.
+        boards.remove(event.getPlayer().getUniqueId());
         modes.remove(event.getPlayer().getUniqueId());
     }
 

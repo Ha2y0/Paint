@@ -535,7 +535,7 @@ public final class ManualStationWorkflowService {
 
     /** 빈 캔버스를 걷고, 이번에 켜진 동안 캔버스로 바뀐 블록은 원래 블록으로 되돌린다. */
     private void removeBlankCanvas(String stationId) {
-        PlayerCanvas removed = canvasLifecycle.remove(stations.blankOwnerId(stationId), true);
+        PlayerCanvas removed = takeBlankCanvas(stationId, true);
         if (removed == null) {
             return;
         }
@@ -550,6 +550,14 @@ public final class ManualStationWorkflowService {
                 block.setBlockData(original, false);
             }
         }
+    }
+
+    /** 지도까지 반납해야 다음에 다른 크기로 세울 때 그 크기만큼 새로 빌린다. */
+    private PlayerCanvas takeBlankCanvas(String stationId, boolean clearBlocks) {
+        UUID blankOwnerId = stations.blankOwnerId(stationId);
+        PlayerCanvas removed = canvasLifecycle.remove(blankOwnerId, clearBlocks);
+        canvasMapRenderer.releaseCanvas(blankOwnerId);
+        return removed;
     }
 
     private void rememberReplacedBlocks(StationCanvasSlot slot) {
@@ -868,7 +876,7 @@ public final class ManualStationWorkflowService {
             player.sendMessage(ChatColor.RED + "팔레트 월드를 찾을 수 없습니다.");
             return;
         }
-        canvasLifecycle.remove(stations.blankOwnerId(station.id()), false);
+        takeBlankCanvas(station.id(), false);
         canvasWorkflow.create(
                 player.getUniqueId(),
                 origin,

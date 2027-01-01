@@ -12,9 +12,6 @@ import org.ha2yo.paint.model.session.ShapeHold;
 import org.ha2yo.paint.model.tool.Tool;
 import org.ha2yo.paint.renderer.PixelMapRenderer;
 import org.ha2yo.paint.service.AdvancedToolSessionService;
-import org.ha2yo.paint.service.AdvancedToolSessionService.BrushCursor;
-import org.ha2yo.paint.service.BrushOutline;
-import org.ha2yo.paint.service.CanvasLookService;
 import org.ha2yo.paint.service.DrawingSessionService;
 import org.ha2yo.paint.service.CanvasLookService.LookResult;
 import org.ha2yo.paint.service.DrawingService;
@@ -47,6 +44,7 @@ public final class AdvancedToolWorkflowService {
     private final Consumer<PlayerCanvas> undoPusher;
     private final Consumer<PlayerCanvas> canvasMapSender;
     private final CanvasMapSenderTo canvasMapSenderTo;
+    private final BiConsumer<Player, Color> usedColorRecorder;
 
     public AdvancedToolWorkflowService(
             Paint plugin,
@@ -64,7 +62,8 @@ public final class AdvancedToolWorkflowService {
             Consumer<UUID> drawingStopper,
             Consumer<PlayerCanvas> undoPusher,
             Consumer<PlayerCanvas> canvasMapSender,
-            CanvasMapSenderTo canvasMapSenderTo
+            CanvasMapSenderTo canvasMapSenderTo,
+            BiConsumer<Player, Color> usedColorRecorder
     ) {
         this.plugin = plugin;
         this.sessions = sessions;
@@ -82,6 +81,7 @@ public final class AdvancedToolWorkflowService {
         this.undoPusher = undoPusher;
         this.canvasMapSender = canvasMapSender;
         this.canvasMapSenderTo = canvasMapSenderTo;
+        this.usedColorRecorder = usedColorRecorder;
     }
 
     public void beginHold(Player player, LookResult look, Tool tool) {
@@ -100,17 +100,8 @@ public final class AdvancedToolWorkflowService {
         sessions.putPendingHold(playerId, tool);
     }
 
-    private final CanvasLookService brushLook = new CanvasLookService();
-    private boolean cursorTick;
-
     public void updatePreviews(DrawingSessionService drawingSessions) {
         updatePendingHolds();
-        cursorTick = !cursorTick;
-        if (cursorTick) {
-            for (Player player : plugin.getServer().getOnlinePlayers()) {
-                updateCursor(player);
-            }
-        }
         for (Map.Entry<UUID, ShapeHold> entry : sessions.activeHoldEntries()) {
             Player player = plugin.getServer().getPlayer(entry.getKey());
             ShapeHold hold = entry.getValue();
@@ -169,14 +160,16 @@ public final class AdvancedToolWorkflowService {
         PixelPoint endPoint = endLook == null ? hold.previewEnd() : endLook.point();
         if (hold.tool().isShapeTool()) {
             undoPusher.accept(canvas);
+            Color color = selectedColors.getOrDefault(playerId, Color.BLACK);
             drawingService.drawShape(
                     canvas.pixelCanvas(),
                     hold.start(),
                     endPoint,
-                    selectedColors.getOrDefault(playerId, Color.BLACK),
+                    color,
                     hold.tool(),
                     brushRadii.getOrDefault(playerId, defaultBrushRadius)
             );
+            usedColorRecorder.accept(player, color);
             canvas.resetSentTileVersions();
             canvasMapSender.accept(canvas);
             return;
@@ -201,60 +194,7 @@ public final class AdvancedToolWorkflowService {
     }
 
     public PixelMapRenderer.PreviewOverlay overlay(Player player) {
-        UUID id = player.getUniqueId();
-        var advanced = sessions.overlay(id);
-        BrushCursor cursor = sessions.cursor(id);
-        return advanced != null || cursor == null ? advanced : cursor.overlay();
-    }
-
-    private void updateCursor(Player player) {
-        UUID id = player.getUniqueId();
-        BrushCursor old = sessions.cursor(id);
-        PlayerCanvas canvas = canvasResolver.apply(id);
-        if (canvas == null || !canvas.isOwner(player)) {
-            if (old != null) sessions.setCursor(id, null);
-            return;
-        }
-        BrushCursor next = null;
-        if (!canvas.isHiddenFor(id) && sessions.overlay(id) == null
-                && paintToolPredicate.test(player.getInventory().getItemInMainHand())) {
-            Tool tool = selectedToolResolver.apply(player);
-            if (tool == Tool.PENCIL || tool == Tool.ERASER || tool == Tool.SPRAY) {
-                LookResult look = brushLook.lookedCanvas(player, canvas, 10.0D);
-                if (look != null) {
-                    int size = brushRadii.getOrDefault(id, defaultBrushRadius);
-                    if (old != null && old.point().equals(look.point()) && old.tool() == tool && old.size() == size) return;
-                    next = new BrushCursor(look.point(), tool, size, brushOverlay(canvas, look.point(), tool, size));
-                }
-            }
-        }
-        if (old == null && next == null) return;
-        sessions.setCursor(id, next);
-        for (var tile : canvas.mapTiles()) {
-            if ((old != null && old.overlay().covers(tile.tileX(), tile.tileY()))
-                    || (next != null && next.overlay().covers(tile.tileX(), tile.tileY()))) {
-                player.sendMap(tile.mapView());
-            }
-        }
-    }
-
-    private PixelMapRenderer.PreviewOverlay brushOverlay(PlayerCanvas canvas, PixelPoint center, Tool tool, int size) {
-        PixelCanvas image = canvas.pixelCanvas();
-        List<PixelMapRenderer.PreviewPixel> pixels = new ArrayList<>();
-        java.util.BitSet tiles = new java.util.BitSet();
-        for (PixelPoint p : BrushOutline.points(center, size, tool == Tool.SPRAY, image.width(), image.height())) {
-            Color base = image.getPixel(p.x(), p.y());
-            boolean dark = base != null && 3 * base.getRed() + 6 * base.getGreen() + base.getBlue() < 1280;
-            pixels.add(new PixelMapRenderer.PreviewPixel(p.x(), p.y(), dark ? Color.WHITE : Color.BLACK));
-            int x = image.mapMarginX() + p.x() * image.drawScale();
-            int y = image.mapMarginY() + p.y() * image.drawScale();
-            int lastX = (x + image.drawScale() - 1) / image.mapSize();
-            int lastY = (y + image.drawScale() - 1) / image.mapSize();
-            for (int row = y / image.mapSize(); row <= lastY; row++) {
-                tiles.set(row * image.blockWidth() + x / image.mapSize(), row * image.blockWidth() + lastX + 1);
-            }
-        }
-        return new PixelMapRenderer.PreviewOverlay(canvas.ownerId(), sessions.nextPreviewVersion(), pixels, tiles, image.blockWidth());
+        return sessions.overlay(player.getUniqueId());
     }
 
     public void refreshOverlay(UUID playerId) {

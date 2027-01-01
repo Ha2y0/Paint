@@ -35,7 +35,12 @@ final class PaintDrawingBootstrap {
                 drawingRuntime.drawingSessions::stop,
                 coreRuntime.featureService::pushUndo,
                 canvasRuntime.canvasMaps::send,
-                canvasRuntime.canvasMaps::sendTo
+                canvasRuntime.canvasMaps::sendTo,
+                (player, color) -> {
+                    if (c.plugin().handPalettes() != null) {
+                        c.plugin().handPalettes().used(player, color);
+                    }
+                }
         );
         panelRuntime.interactionToolWorkflow = new InteractionToolWorkflowService(
                 c.plugin(),
@@ -61,7 +66,12 @@ final class PaintDrawingBootstrap {
                         canvasRuntime.paletteBoards.updateSelectedColor(playerId, color);
                     }
                 },
-                canvasRuntime.paletteLayerWorkflow::updateLayerDisplays
+                canvasRuntime.paletteLayerWorkflow::updateLayerDisplays,
+                (player, color) -> {
+                    if (c.plugin().handPalettes() != null) {
+                        c.plugin().handPalettes().used(player, color);
+                    }
+                }
         );
     }
 }
