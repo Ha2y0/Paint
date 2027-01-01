@@ -114,7 +114,7 @@ public final class GalleryBoardPainter {
         drawSearchIcon(graphics, searchColumn * size + middle, middle);
         drawLines(graphics, 3.5F, 70, buttons - 15, 56, buttons, 70, buttons + 15);
         drawLines(graphics, 3.5F, size * 3 - 70, buttons - 15, size * 3 - 56, buttons, size * 3 - 70, buttons + 15);
-        graphics.setFont(new Font("Dialog", Font.PLAIN, 26));
+        graphics.setFont(PaintFont.of(board.page(), Font.PLAIN, 26));
         FontMetrics metrics = graphics.getFontMetrics();
         graphics.drawString(board.page(), (size * 3 - metrics.stringWidth(board.page())) / 2, baseline(metrics, buttons));
         drawPencil(graphics, (COLUMNS - 2) * size + middle, buttons);
@@ -146,9 +146,9 @@ public final class GalleryBoardPainter {
 
     static void drawText(Graphics2D graphics, String text, int x, int middle, int maxSize, int minSize, int room) {
         int fontSize = maxSize;
-        graphics.setFont(new Font("Dialog", Font.BOLD, fontSize));
+        graphics.setFont(PaintFont.of(text, Font.BOLD, fontSize));
         while (fontSize > minSize && graphics.getFontMetrics().stringWidth(text) > room) {
-            graphics.setFont(new Font("Dialog", Font.BOLD, --fontSize));
+            graphics.setFont(PaintFont.of(text, Font.BOLD, --fontSize));
         }
         FontMetrics metrics = graphics.getFontMetrics();
         String shown = text;

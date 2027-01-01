@@ -16,6 +16,7 @@ import org.bukkit.util.Vector;
 import org.bukkit.util.RayTraceResult;
 import org.joml.Vector3f;
 import org.joml.AxisAngle4f;
+import org.ha2yo.paint.renderer.PaintFont;
 import org.ha2yo.paint.Paint;
 import org.ha2yo.paint.model.BlockKey;
 import org.ha2yo.paint.model.PaintArtwork;
@@ -706,12 +707,12 @@ public final class ArtworkPreviewService {
 
     private Font fitSingleLineFont(Graphics2D graphics, String text, int style, int maxSize, int minSize, int maxWidth) {
         for (int size = maxSize; size >= minSize; size--) {
-            Font font = new Font("Dialog", style, size);
+            Font font = PaintFont.of(text, style, size);
             if (graphics.getFontMetrics(font).stringWidth(text) <= maxWidth) {
                 return font;
             }
         }
-        return new Font("Dialog", style, minSize);
+        return PaintFont.of(text, style, minSize);
     }
     private BufferedImage controlSpacerTile() {
         BufferedImage image = new BufferedImage(mapSize, mapSize, BufferedImage.TYPE_INT_ARGB);
@@ -765,7 +766,7 @@ public final class ArtworkPreviewService {
         Font labelFont = fitButtonFont(graphics, lines, Font.BOLD, 34, 20, maxTextWidth, maxLabelHeight);
         FontMetrics labelMetrics = graphics.getFontMetrics(labelFont);
         int labelLineHeight = labelMetrics.getHeight() - 1;
-        Font subFont = subLabel == null ? null : new Font(Font.MONOSPACED, Font.BOLD, 20);
+        Font subFont = subLabel == null ? null : PaintFont.of(subLabel, Font.BOLD, 20);
         FontMetrics subMetrics = subFont == null ? null : graphics.getFontMetrics(subFont);
         int subLabelHeight = subMetrics == null ? 0 : subMetrics.getHeight();
         int gap = subLabel == null ? 0 : 1;
@@ -795,7 +796,7 @@ public final class ArtworkPreviewService {
             int maxHeight
     ) {
         for (int size = maxSize; size >= minSize; size--) {
-            Font font = new Font("Dialog", style, size);
+            Font font = PaintFont.of(String.join("", lines), style, size);
             FontMetrics metrics = graphics.getFontMetrics(font);
             boolean fits = (metrics.getHeight() - 1) * lines.length <= maxHeight;
             for (String line : lines) {
@@ -808,7 +809,7 @@ public final class ArtworkPreviewService {
                 return font;
             }
         }
-        return new Font("Dialog", style, minSize);
+        return PaintFont.of(String.join("", lines), style, minSize);
     }
 
     private String tooltipFor(PreviewButton button) {

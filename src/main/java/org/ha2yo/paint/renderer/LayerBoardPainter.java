@@ -74,7 +74,7 @@ public final class LayerBoardPainter {
         GalleryBoardPainter.drawLines(graphics, 3.5F, x, 26, x + 28, 41, x, 56, x - 28, 41, x, 26);
         GalleryBoardPainter.drawLines(graphics, 3.5F, x - 28, 53, x, 68, x + 28, 53);
         GalleryBoardPainter.drawLines(graphics, 3.5F, x - 28, 65, x, 80, x + 28, 65);
-        graphics.setFont(new Font("Dialog", Font.BOLD, 22));
+        graphics.setFont(PaintFont.of("레이어", Font.BOLD, 22));
         FontMetrics metrics = graphics.getFontMetrics();
         graphics.drawString("레이어", x - metrics.stringWidth("레이어") / 2, GalleryBoardPainter.baseline(metrics, 104));
         graphics.dispose();

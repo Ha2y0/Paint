@@ -14,6 +14,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Transformation;
 import org.bukkit.util.Vector;
+import org.ha2yo.paint.renderer.PaintFont;
 import org.ha2yo.paint.Paint;
 import org.ha2yo.paint.renderer.MenuBoardPainter;
 import org.joml.AxisAngle4f;
@@ -501,15 +502,15 @@ public final class PaintPanelService {
     }
 
     private void drawSizeControl(Graphics2D graphics, String axis, String value, boolean increase) {
-        drawCenteredText(graphics, axis, 50, new Font(Font.MONOSPACED, Font.BOLD, 42), new Color(248, 244, 226));
-        drawCenteredText(graphics, value, 100, new Font(Font.MONOSPACED, Font.BOLD, 34), new Color(248, 244, 226));
+        drawCenteredText(graphics, axis, 50, PaintFont.of(axis, Font.BOLD, 42), new Color(248, 244, 226));
+        drawCenteredText(graphics, value, 100, PaintFont.of(value, Font.BOLD, 34), new Color(248, 244, 226));
         drawStepBadge(graphics, increase);
     }
 
     private void drawCreateSize(Graphics2D graphics, String value) {
         graphics.setColor(new Color(42, 52, 58, 210));
         graphics.fillRoundRect(22, 82, 84, 28, 8, 8);
-        drawCenteredText(graphics, value, 104, new Font(Font.MONOSPACED, Font.BOLD, 22), new Color(248, 244, 226));
+        drawCenteredText(graphics, value, 104, PaintFont.of(value, Font.BOLD, 22), new Color(248, 244, 226));
     }
 
     private void drawStepBadge(Graphics2D graphics, boolean increase) {

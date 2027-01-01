@@ -740,7 +740,7 @@ public final class PixelMapRenderer extends MapRenderer {
         graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
 
         int fontSize = Math.max(10, Math.min(maxFontSize, areaHeight - 8));
-        Font font = new Font(Font.SANS_SERIF, bold ? Font.BOLD : Font.PLAIN, fontSize);
+        Font font = PaintFont.of(text, bold ? Font.BOLD : Font.PLAIN, fontSize);
         FontMetrics metrics = graphics.getFontMetrics(font);
         while (fontSize > 10 && metrics.stringWidth(text) > panelWidth - 24) {
             fontSize--;

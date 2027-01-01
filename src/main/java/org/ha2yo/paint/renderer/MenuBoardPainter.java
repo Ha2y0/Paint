@@ -81,7 +81,7 @@ public final class MenuBoardPainter {
 
     /** 칸보다 긴 이름은 들어갈 때까지 줄인다. */
     private static void drawCentered(Graphics2D graphics, String text, int center, int middle, int size) {
-        java.awt.Font font = new java.awt.Font(java.awt.Font.DIALOG, java.awt.Font.BOLD, size);
+        java.awt.Font font = PaintFont.of(text, java.awt.Font.BOLD, size);
         while (size > 12 && graphics.getFontMetrics(font).stringWidth(text) > SIZE - 10) {
             font = font.deriveFont((float) --size);
         }

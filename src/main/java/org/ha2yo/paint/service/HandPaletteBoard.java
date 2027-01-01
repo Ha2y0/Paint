@@ -314,6 +314,35 @@ final class HandPaletteBoard implements PaintHandPalette {
         Vector3f at = turn.transform(new Vector3f((x - w / 2.0F) * pixel, (H / 2.0F - y) * pixel, (float) off * (up - 1.0F)));
         at.y += (float) (player.getEyeHeight() - height);
         Vector3f scale = one == 0 ? new Vector3f(pixel * 64.0F) : new Vector3f(wide * pixel, high * pixel, pixel);
-        shown.get(one).setTransformation(new Transformation(at, new Quaternionf(turn), scale, new Quaternionf()));
+        shown.get(one).setTransformation(lit(at, turn, scale));
+    }
+
+    /**
+     * 팩의 판 모델은 50도 누워 있어서 클라이언트가 위를 향한 면으로 친다(tools/hand_palette.py). 판은 시선을 마주 보게 세우되,
+     * 깊이 방향을 기울여 그 면의 방향이 늘 하늘 쪽에 남게 한다. 그래야 어디를 보고 들어도 그늘이 지지 않는다.
+     */
+    static Transformation lit(Vector3f at, Quaternionf turn, Vector3f scale) {
+        double cos = Math.cos(Math.toRadians(50.0D));
+        double sin = Math.sin(Math.toRadians(50.0D));
+        // 하늘 쪽을 판의 위와 앞으로 나눈 값. 거의 수직으로 보면 판의 위가 누우므로 60도까지만 맞춘다.
+        double up = turn.transform(new Vector3f(0.0F, 1.0F, 0.0F)).y;
+        double front = turn.transform(new Vector3f(0.0F, 0.0F, 1.0F)).y;
+        if (up < 0.5D) {
+            up = 0.5D;
+            front = Math.copySign(Math.sqrt(0.75D), front);
+        }
+        double slide = scale.y * sin / cos - scale.z * front / up;
+        // 판의 위아래와 깊이만 기운다. 클라이언트가 나누면 작은 표시가 틀어져서 회전, 크기, 회전으로 직접 나눈다.
+        double yy = scale.y * cos + slide * sin;
+        double yz = scale.z * sin;
+        double zy = -scale.y * sin + slide * cos;
+        double zz = scale.z * cos;
+        double even = Math.hypot(yy + zz, yz - zy) / 2.0D;
+        double odd = Math.hypot(yy - zz, yz + zy) / 2.0D;
+        double one = Math.atan2(yz + zy, yy - zz);
+        double two = Math.atan2(yz - zy, yy + zz);
+        return new Transformation(at, new Quaternionf(turn).rotateX((float) ((two + one) / 2.0D)),
+                new Vector3f(scale.x, (float) (even + odd), (float) (even - odd)),
+                new Quaternionf().rotateX((float) ((two - one) / 2.0D)));
     }
 }

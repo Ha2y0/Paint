@@ -32,7 +32,10 @@ def files():
     parts = [quad(0, 0, 128, 72, 8, [0, 0, 16, 9]), quad(88, 4, 96, 52, 7.95, [0, 9.375, 1, 15.375], 0), quad(100, 4, 124, 20, 7.95, white, 1)]
     parts += [quad(100 + 8.5 * (n % 3), 24 + 10 * (n // 3), 107 + 8.5 * (n % 3), 32 + 10 * (n // 3), 7.95, white, 2 + n) for n in range(9)]
     parts.append(quad(4.2, 56, 4.2 + 276 * 13 / 30, 69, 7.95, [0, 0, 276 / 32, 30 / 16], None, "#s"))
-    model = lambda t, e: dump({"textures": {"t": f"paint:item/{t}", "s": "paint:item/hand_palette_strip", "particle": f"paint:item/{t}"}, "elements": e})
+    # 아이템은 면이 향한 쪽으로 그늘이 진다. 50도 눕혀 두면 위를 향한 면으로 치고, 세우는 것은 HandPaletteBoard.lit()이 한다.
+    # 그때 겹친 칸이 밀리지 않게 칸 사이도 좁힌다.
+    def lean(e): return {**e, **{k: e[k][:2] + [round(8 - (8 - e[k][2]) * .4, 3)] for k in ("from", "to")}, "rotation": {"origin": [8, 8, 8], "axis": "x", "angle": 50}}
+    model = lambda t, e: dump({"textures": {"t": f"paint:item/{t}", "s": "paint:item/hand_palette_strip", "particle": f"paint:item/{t}"}, "elements": [lean(q) for q in e]})
     whole = lambda uv: [{"from": [0, 0, 8], "to": [16, 16, 8], "faces": {"north": {"uv": uv, "texture": "#t"}}}]
     item = lambda n, **k: dump({"model": {"type": "minecraft:model", "model": f"paint:item/{n}", **k}})
     out["assets/paint/models/item/hand_palette.json"] = model("hand_palette", parts)
